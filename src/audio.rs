@@ -3,6 +3,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use rodio::MixerDeviceSink;
+use rodio::cpal::BufferSize;
 use rodio::source::Source;
 use rodio::{DeviceSinkBuilder, mixer::Mixer};
 
@@ -485,6 +487,17 @@ impl Source for WavetableSource {
 
 // ── Engine ────────────────────────────────────────────────────────────────────
 
+pub fn init_audio() -> Result<MixerDeviceSink, rodio::DeviceSinkError> {
+    if let Ok(sink) = DeviceSinkBuilder::from_default_device().and_then(|b| {
+        b.with_buffer_size(BufferSize::Default)
+            .open_sink_or_fallback()
+    }) {
+        return Ok(sink);
+    }
+
+    DeviceSinkBuilder::open_default_sink()
+}
+
 pub struct AudioEngine {
     mixer: Mixer,
     master_vol: Arc<AtomicU32>,
@@ -498,7 +511,7 @@ impl AudioEngine {
 
         std::thread::Builder::new()
             .name("audio".into())
-            .spawn(move || match DeviceSinkBuilder::open_default_sink() {
+            .spawn(move || match init_audio() {
                 Ok(mut sink) => {
                     sink.log_on_drop(false);
                     let _ = tx.send(sink.mixer().clone());
