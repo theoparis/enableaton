@@ -4,8 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-gpui-ce = { git = "https://github.com/gpui-ce/gpui-ce", default-features = false, features = ["font-kit", "x11"] }
-gpui_ce_platform = { git = "https://github.com/gpui-ce/gpui-ce", default-features = false, features = ["x11", "font-kit", "macos-wgpu"] }
+gpui = { git = "https://github.com/tinted-software/zed", default-features = false, features = ["font-kit", "x11"] }
+gpui_platform = { git = "https://github.com/tinted-software/zed", default-features = false, features = ["x11", "font-kit", "runtime_shaders"] }
 rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
 
 [profile.dev.package."*"]

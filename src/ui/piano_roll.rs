@@ -1,6 +1,6 @@
 use gpui::{
     ClickEvent, Context, FontWeight, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ScrollWheelEvent, SharedString, canvas, div, point, prelude::*, px, rgb,
+    MouseUpEvent, ScrollEvent, SharedString, canvas, div, point, prelude::*, px, rgb,
 };
 
 use super::core::button::{icon_btn, vgrad};
@@ -395,7 +395,7 @@ impl Daw {
                     .overflow_scroll()
                     .bg(rgb(INSET))
                     .track_scroll(&scroll)
-                    .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _w, cx| {
+                    .on_scroll(cx.listener(|this, ev: &ScrollEvent, _w, cx| {
                         if ev.modifiers.control {
                             let delta = f32::from(-ev.delta.pixel_delta(px(1.0)).y);
                             let step = if delta > 0.0 { ZOOM_STEP } else { -ZOOM_STEP };
