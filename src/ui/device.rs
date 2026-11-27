@@ -26,7 +26,7 @@ fn default_pad_name(sample: SampleType) -> &'static str {
 }
 
 /// Grouped box inside the channel settings window.
-fn section(title: &'static str) -> gpui::Div {
+fn section(title: impl Into<SharedString>) -> gpui::Div {
     div()
         .flex_none()
         .flex()
@@ -42,7 +42,7 @@ fn section(title: &'static str) -> gpui::Div {
                 .text_size(px(9.))
                 .font_weight(FontWeight::BOLD)
                 .text_color(rgb(ACCENT))
-                .child(title),
+                .child(title.into()),
         )
 }
 
@@ -62,8 +62,15 @@ impl Daw {
 
         let specs = plugin.params();
         let values: Vec<f32> = (0..specs.len()).map(|i| plugin.get_param(i)).collect();
+        let formatted: Vec<String> = values
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| plugin.format_param(i, v))
+            .collect();
+        let has_vst = plugin.as_vst3().is_some();
+        let gui_open = self.vst_editors.contains_key(&t_idx);
 
-        let header = window_title(
+        let mut header = window_title(
             "⚙",
             SharedString::from(format!(
                 "Channel settings - {} ({})",
@@ -71,20 +78,38 @@ impl Daw {
                 plugin.short_label()
             )),
         )
-        .child(div().flex_1())
-        .child(super::view_tabs(true, cx))
-        .child(super::close_ctl(
-            "close-dev",
-            |d| d.show_piano_roll = false,
-            cx,
-        ));
+        .child(div().flex_1());
+
+        if has_vst {
+            header = header.child(tab_btn(
+                "toggle-vst-gui",
+                if gui_open { "CLOSE GUI" } else { "OPEN GUI" },
+                gui_open,
+                cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                    if this.vst_editors.contains_key(&t_idx) {
+                        this.close_plugin_editor(t_idx);
+                    } else {
+                        this.open_plugin_editor(t_idx, cx);
+                    }
+                    cx.notify();
+                }),
+            ));
+        }
+
+        let header = header
+            .child(super::view_tabs(true, cx))
+            .child(super::close_ctl(
+                "close-dev",
+                |d| d.show_piano_roll = false,
+                cx,
+            ));
 
         // Group params by section, preserving first-seen order.
-        let mut groups: Vec<(&'static str, Vec<usize>)> = Vec::new();
+        let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
         for (i, spec) in specs.iter().enumerate() {
-            match groups.iter_mut().find(|(g, _)| *g == spec.group) {
+            match groups.iter_mut().find(|(g, _)| g == &spec.group) {
                 Some((_, idxs)) => idxs.push(i),
-                None => groups.push((spec.group, vec![i])),
+                None => groups.push((spec.group.clone(), vec![i])),
             }
         }
 
@@ -100,13 +125,14 @@ impl Daw {
             .overflow_y_scroll();
 
         for (group_name, idxs) in groups {
-            let mut cells = div().flex().flex_row().gap(px(4.));
+            let mut cells = div().flex().flex_row().flex_wrap().gap(px(4.));
             for p_idx in idxs {
                 let spec = &specs[p_idx];
                 let val = values[p_idx];
-                let cell = match spec.kind {
-                    ParamKind::Float(unit) => {
-                        let norm = ((val - spec.min) / (spec.max - spec.min)).clamp(0.0, 1.0);
+                let cell = match &spec.kind {
+                    ParamKind::Float(_) => {
+                        let norm =
+                            ((val - spec.min) / (spec.max - spec.min).max(1e-6)).clamp(0.0, 1.0);
                         div()
                             .flex_none()
                             .w(px(CELL_W))
@@ -136,29 +162,29 @@ impl Daw {
                                     .text_size(px(9.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(TEXT))
-                                    .child(spec.name),
+                                    .child(SharedString::from(spec.name.clone())),
                             )
                             .child(
                                 div()
                                     .text_size(px(9.))
                                     .text_color(rgb(LCD_TEXT))
-                                    .child(SharedString::from(format!("{val:.2}{unit}"))),
+                                    .child(SharedString::from(formatted[p_idx].clone())),
                             )
                             .into_any_element()
                     }
                     ParamKind::Choice(labels) => {
-                        let sel = (val.round() as usize).min(labels.len() - 1);
+                        let sel = (val.round() as usize).min(labels.len().saturating_sub(1));
                         let mut col = div().flex_none().flex().flex_col().gap(px(2.)).child(
                             div()
                                 .text_size(px(9.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(TEXT))
-                                .child(spec.name),
+                                .child(SharedString::from(spec.name.clone())),
                         );
                         for (c_idx, label) in labels.iter().enumerate() {
                             col = col.child(tab_btn(
                                 SharedString::from(format!("choice-{t_idx}-{p_idx}-{c_idx}")),
-                                *label,
+                                label.clone(),
                                 c_idx == sel,
                                 cx.listener(move |this, _: &ClickEvent, _w, cx| {
                                     if let Instrument::Plugin(p) = &this.tracks[t_idx].instrument {

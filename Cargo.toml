@@ -1,3 +1,11 @@
+[workspace]
+members = [".", "plugins/wavetable"]
+default-members = [".", "plugins/wavetable"]
+resolver = "3"
+
+[workspace.dependencies]
+vst3 = "0.3"
+
 [package]
 name = "enableton"
 version = "0.1.0"
@@ -6,7 +14,21 @@ edition = "2024"
 [dependencies]
 gpui = { git = "https://github.com/tinted-software/zed", default-features = false, features = ["font-kit", "x11"] }
 gpui_platform = { git = "https://github.com/tinted-software/zed", default-features = false, features = ["x11", "font-kit", "runtime_shaders"] }
+libloading = "0.8"
 rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
+vst3 = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSView", "NSResponder", "NSApplication", "NSColor", "NSGraphics"] }
+objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString", "NSNotification", "NSObject"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.dev.package."*"]
 opt-level = 3

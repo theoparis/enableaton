@@ -2,17 +2,20 @@ use gpui::{AppContext, Bounds, Context, Entity, Pixels, ScrollHandle, Task, poin
 
 use crate::ui::core::slider::Slider;
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use std::sync::Arc;
-
-use crate::audio::{AudioEngine, WaveShape, WavetableSynth};
+use crate::audio::{AudioEngine, InstrumentPlugin, NullPlugin};
 use crate::models::{
     Clip, DragKind, DragState, Instrument, Mix, PaneEdge, ParamDrag, PatternData, PianoRollResize,
     Track, UiDrag,
 };
 use crate::theme::*;
+use crate::vst3::{
+    PluginDescriptor, Vst3EditorWindow, Vst3Plugin, find_wavetable_plugin, scan_plugins,
+};
 
 pub struct Daw {
     pub playing: bool,
@@ -75,8 +78,11 @@ pub struct Daw {
     pub mid_w: f32,
     pub rack_h: f32,
     pub mixer_h: f32,
-    /// Browser tree expansion: current project, generators, patterns.
-    pub expanded: [bool; 3],
+    /// Browser tree expansion: current project, generators, patterns, plugin database.
+    pub expanded: [bool; 4],
+    pub available_plugins: Vec<PluginDescriptor>,
+    pub vst_editors: HashMap<usize, Vst3EditorWindow>,
+    pub _editor_poll_task: Option<Task<()>>,
 }
 
 impl Daw {
@@ -86,7 +92,17 @@ impl Daw {
             eprintln!("warning: no audio device found, sequencer will be silent");
         }
 
+        let available_plugins = scan_plugins();
         let tracks = crate::demo::tracks();
+        let mix = vec![Mix::default(); tracks.len()];
+        if let Some(audio) = &audio {
+            for (i, t) in tracks.iter().enumerate() {
+                if let Instrument::Plugin(p) = &t.instrument {
+                    p.set_mix(mix[i].gain(), mix[i].pan);
+                    audio.attach_plugin(p.as_ref());
+                }
+            }
+        }
         Self {
             playing: false,
             recording: false,
@@ -138,7 +154,7 @@ impl Daw {
                     })
                 })
             },
-            mix: vec![Mix::default(); tracks.len()],
+            mix,
             tracks,
             ui_drag: None,
             open_menu: None,
@@ -148,7 +164,10 @@ impl Daw {
             mid_w: MID_COL_W,
             rack_h: RACK_H,
             mixer_h: MIXER_H,
-            expanded: [true, true, false],
+            expanded: [true, true, false, false],
+            available_plugins,
+            vst_editors: HashMap::new(),
+            _editor_poll_task: None,
         }
     }
 
@@ -353,7 +372,12 @@ impl Daw {
             } => {
                 let v = (orig + (start_y - y) / 120.0).clamp(0.0, 1.0);
                 match track {
-                    Some(t) => self.mix[t].volume = v,
+                    Some(t) => {
+                        self.mix[t].volume = v;
+                        self.tracks[t]
+                            .instrument
+                            .set_mix(self.gain(t), self.mix[t].pan);
+                    }
                     None => {
                         self.master_vol = v;
                         if let Some(a) = &self.audio {
@@ -372,9 +396,18 @@ impl Daw {
                 orig,
             } => {
                 self.mix[track].pan = (orig + (x - start_x) / 60.0).clamp(-1.0, 1.0);
+                self.tracks[track]
+                    .instrument
+                    .set_mix(self.gain(track), self.mix[track].pan);
             }
         }
         cx.notify();
+    }
+
+    pub fn stop_all_notes(&self) {
+        for t in &self.tracks {
+            t.instrument.all_notes_off();
+        }
     }
 
     pub fn toggle_play(&mut self, cx: &mut Context<Self>) {
@@ -383,6 +416,7 @@ impl Daw {
             self.start_tick(cx);
         } else {
             self.stop_tick();
+            self.stop_all_notes();
         }
     }
 
@@ -440,19 +474,188 @@ impl Daw {
     pub fn add_track(&mut self) {
         let idx = self.tracks.len() % TRACK_COLORS.len();
         let color = TRACK_COLORS[idx];
+        let plugin: Arc<dyn InstrumentPlugin> =
+            match find_wavetable_plugin().and_then(|d| Vst3Plugin::load(&d, "WT", color).ok()) {
+                Some(p) => Arc::new(p),
+                None => Arc::new(NullPlugin::new("WT", color)),
+            };
+        let mix = Mix::default();
+        plugin.set_mix(mix.gain(), mix.pan);
+        if let Some(audio) = &self.audio {
+            audio.attach_plugin(plugin.as_ref());
+        }
         self.tracks.push(Track {
             name: format!("Track {}", self.tracks.len() + 1),
             color,
             muted: false,
-            instrument: Instrument::Plugin(Arc::new(WavetableSynth::new(
-                WaveShape::Saw,
-                "WT",
-                color,
-            ))),
+            instrument: Instrument::Plugin(plugin),
             patterns: vec![PatternData::new("P1", 4, 0)],
             clips: vec![],
             active_pattern: 0,
         });
-        self.mix.push(Mix::default());
+        self.mix.push(mix);
+    }
+
+    pub fn rescan_plugins(&mut self) {
+        self.available_plugins = scan_plugins();
+        self.status = Some(format!(
+            "Found {} VST3 plugin(s)",
+            self.available_plugins.len()
+        ));
+    }
+
+    fn instantiate_vst(
+        &self,
+        desc: &PluginDescriptor,
+        color: u32,
+    ) -> Result<Arc<dyn InstrumentPlugin>, String> {
+        let short: String = desc
+            .name
+            .split_whitespace()
+            .filter_map(|w| w.chars().next())
+            .take(2)
+            .collect::<String>()
+            .to_uppercase();
+        let label = if short.is_empty() {
+            "VS".to_string()
+        } else {
+            short
+        };
+        let plugin = Vst3Plugin::load(desc, label, color)?;
+        Ok(Arc::new(plugin))
+    }
+
+    pub fn add_vst_track(&mut self, desc: &PluginDescriptor) {
+        let idx = self.tracks.len() % TRACK_COLORS.len();
+        let color = TRACK_COLORS[idx];
+        match self.instantiate_vst(desc, color) {
+            Ok(plugin) => {
+                let mix = Mix::default();
+                plugin.set_mix(mix.gain(), mix.pan);
+                if let Some(audio) = &self.audio {
+                    audio.attach_plugin(plugin.as_ref());
+                }
+                self.tracks.push(Track {
+                    name: desc.name.clone(),
+                    color,
+                    muted: false,
+                    instrument: Instrument::Plugin(plugin),
+                    patterns: vec![PatternData::new("P1", 4, 0)],
+                    clips: vec![],
+                    active_pattern: 0,
+                });
+                self.mix.push(mix);
+                self.selected_track = Some(self.tracks.len() - 1);
+                self.status = Some(format!("Added {}", desc.name));
+            }
+            Err(e) => {
+                self.status = Some(format!("Failed to load {}: {e}", desc.name));
+            }
+        }
+    }
+
+    pub fn load_vst_on_track(&mut self, track_idx: usize, desc: &PluginDescriptor) {
+        let Some(track) = self.tracks.get(track_idx) else {
+            return;
+        };
+        let color = track.color;
+        match self.instantiate_vst(desc, color) {
+            Ok(plugin) => {
+                self.close_plugin_editor(track_idx);
+                let gain = self.gain(track_idx);
+                let pan = self.mix.get(track_idx).copied().unwrap_or_default().pan;
+                plugin.set_mix(gain, pan);
+                if let Some(audio) = &self.audio {
+                    audio.attach_plugin(plugin.as_ref());
+                }
+                self.tracks[track_idx].instrument.all_notes_off();
+                self.tracks[track_idx].instrument = Instrument::Plugin(plugin);
+                self.tracks[track_idx].name = desc.name.clone();
+                self.status = Some(format!("Loaded {}", desc.name));
+            }
+            Err(e) => {
+                self.status = Some(format!("Failed to load {}: {e}", desc.name));
+            }
+        }
+    }
+
+    pub fn open_plugin_editor(&mut self, track_idx: usize, cx: &mut Context<Self>) {
+        if let Some(existing) = self.vst_editors.get(&track_idx) {
+            existing.bring_to_front();
+            return;
+        }
+        let Some(track) = self.tracks.get(track_idx) else {
+            return;
+        };
+        let Instrument::Plugin(plugin) = &track.instrument else {
+            return;
+        };
+        let Some(vst) = plugin.as_vst3() else {
+            return;
+        };
+        let track_name = track.name.clone();
+        let title = format!("{track_name} - {}", vst.plugin_name());
+        match Vst3EditorWindow::open(vst, &title) {
+            Ok(win) => {
+                self.vst_editors.insert(track_idx, win);
+                self.ensure_editor_poll(cx);
+                self.status = Some(format!("Opened GUI for {track_name}"));
+            }
+            Err(e) => {
+                self.status = Some(e);
+            }
+        }
+    }
+
+    pub fn close_plugin_editor(&mut self, track_idx: usize) {
+        self.vst_editors.remove(&track_idx);
+    }
+
+    fn ensure_editor_poll(&mut self, cx: &mut Context<Self>) {
+        if self._editor_poll_task.is_some() || self.vst_editors.is_empty() {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        let mut closed = Vec::new();
+                        let mut changed = false;
+                        for (&t_idx, win) in &mut this.vst_editors {
+                            if !win.poll() {
+                                closed.push(t_idx);
+                            }
+                            if let Some(track) = this.tracks.get(t_idx)
+                                && let Instrument::Plugin(p) = &track.instrument
+                                && let Some(v) = p.as_vst3()
+                                && v.take_ui_dirty()
+                            {
+                                changed = true;
+                            }
+                        }
+                        for t_idx in closed {
+                            this.vst_editors.remove(&t_idx);
+                            changed = true;
+                        }
+                        if changed {
+                            cx.notify();
+                        }
+                        if this.vst_editors.is_empty() {
+                            this._editor_poll_task = None;
+                            false
+                        } else {
+                            true
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        });
+        self._editor_poll_task = Some(task);
     }
 }

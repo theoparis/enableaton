@@ -1,4 +1,7 @@
-use gpui::{ClickEvent, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px, rgb};
+use gpui::{
+    ClickEvent, Context, FontWeight, IntoElement, MouseButton, MouseDownEvent, SharedString, div,
+    prelude::*, px, rgb,
+};
 
 use super::core::panel::{fl_window, window_title};
 use crate::daw::Daw;
@@ -7,7 +10,6 @@ use crate::theme::*;
 /// Static library folders (not wired to the filesystem yet).
 const FOLDERS: &[(&str, u32)] = &[
     ("Recent files", 0x8fc66a),
-    ("Plugin database", 0xe0a35a),
     ("Plugin presets", 0xd27fb0),
     ("Channel presets", 0x7aa8de),
     ("Mixer presets", 0x7aa8de),
@@ -70,7 +72,7 @@ impl Daw {
                 .text_color(rgb(TEXT_DIM))
                 .child(if open { "▼" } else { "▶" })
         };
-        let [proj_open, gen_open, pat_open] = self.expanded;
+        let [proj_open, gen_open, pat_open, plug_open] = self.expanded;
 
         list = list.child(
             row(0.)
@@ -192,6 +194,67 @@ impl Daw {
                                         track.name, pat.name
                                     ))),
                             ),
+                    );
+                }
+            }
+        }
+
+        list = list.child(
+            row(0.)
+                .id("browser-plugins")
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(0x34424c)))
+                .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                    this.expanded[3] ^= true;
+                    cx.notify();
+                }))
+                .child(arrow(plug_open))
+                .child(folder_icon(0xe0a35a))
+                .child("Plugin database")
+                .child(div().text_size(px(9.)).text_color(rgb(TEXT_DIM)).child(
+                    SharedString::from(format!("{}", self.available_plugins.len())),
+                )),
+        );
+
+        if plug_open {
+            if self.available_plugins.is_empty() {
+                list = list.child(
+                    row(18.)
+                        .text_color(rgb(TEXT_DIM))
+                        .child("(no VST3 plugins found)"),
+                );
+            } else {
+                for (p_idx, desc) in self.available_plugins.iter().cloned().enumerate() {
+                    let label = desc.name.clone();
+                    let desc_left = desc.clone();
+                    let desc_right = desc;
+                    list = list.child(
+                        row(18.)
+                            .id(SharedString::from(format!("browser-vst-{p_idx}")))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(0x34424c)))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                this.add_vst_track(&desc_left);
+                                cx.notify();
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, _: &MouseDownEvent, _w, cx| {
+                                    if let Some(t) = this.selected_track {
+                                        this.load_vst_on_track(t, &desc_right);
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(6.))
+                                    .h(px(6.))
+                                    .rounded(px(1.))
+                                    .bg(rgb(ACCENT)),
+                            )
+                            .child(div().overflow_hidden().child(SharedString::from(label))),
                     );
                 }
             }

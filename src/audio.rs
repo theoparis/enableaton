@@ -55,433 +55,95 @@ impl SampleType {
 // ── Instrument plugin trait ───────────────────────────────────────────────────
 
 /// How a parameter is displayed and edited in the device panel.
-#[derive(Clone, Copy)]
+#[derive(Clone, Debug)]
 pub enum ParamKind {
     /// Continuous value dragged vertically; shown with the given unit suffix.
-    Float(&'static str),
+    Float(String),
     /// One of a fixed set of labelled choices; the value is the choice index.
-    Choice(&'static [&'static str]),
+    Choice(Vec<String>),
 }
 
+#[derive(Clone, Debug)]
 pub struct ParamSpec {
-    pub name: &'static str,
+    pub name: String,
     pub min: f32,
     pub max: f32,
     pub kind: ParamKind,
     /// Section header the param is grouped under in the device panel.
-    pub group: &'static str,
+    pub group: String,
 }
 
 pub trait InstrumentPlugin: Send + Sync {
     fn short_label(&self) -> &str;
     fn badge_color(&self) -> u32;
-    /// Synthesize one note at `midi_pitch` (A4 = 69 = 440 Hz). `hold_secs` is
+    fn plugin_name(&self) -> &str {
+        self.short_label()
+    }
+    /// Trigger one note at `midi_pitch` (A4 = 69 = 440 Hz). `hold_secs` is
     /// how long the key is held before release begins; `None` falls back to
     /// the plugin's own default (previews).
-    fn render_note(
+    fn trigger_note(&self, _midi_pitch: u8, _hold_secs: Option<f32>, _gain: f32) {}
+    /// Silence all active notes immediately (e.g. on transport stop).
+    fn all_notes_off(&self) {}
+    /// Update track mixer gain and stereo pan (`-1.0..=1.0`).
+    fn set_mix(&self, _gain: f32, _pan: f32) {}
+    /// Take the continuous audio stream for this plugin once to attach it to the mixer.
+    fn take_audio_source(
         &self,
-        midi_pitch: u8,
-        hold_secs: Option<f32>,
-    ) -> Box<dyn Source<Item = f32> + Send>;
+        _master_vol: Arc<AtomicU32>,
+    ) -> Option<Box<dyn Source<Item = f32> + Send>> {
+        None
+    }
     /// Editable parameters, if any. Indices are stable and shared with
     /// `get_param` / `set_param`.
-    fn params(&self) -> &'static [ParamSpec] {
+    fn params(&self) -> &[ParamSpec] {
         &[]
     }
     fn get_param(&self, _idx: usize) -> f32 {
         0.0
     }
     fn set_param(&self, _idx: usize, _val: f32) {}
+    /// Format a parameter value for display in the device panel.
+    fn format_param(&self, idx: usize, val: f32) -> String {
+        if let Some(spec) = self.params().get(idx)
+            && let ParamKind::Float(unit) = &spec.kind
+        {
+            return format!("{val:.2}{unit}");
+        }
+        format!("{val:.2}")
+    }
+    /// Access the underlying VST3 instance if this plugin is a hosted VST3.
+    fn as_vst3(&self) -> Option<&crate::vst3::Vst3Plugin> {
+        None
+    }
 }
 
-// ── Wavetable synthesizer ─────────────────────────────────────────────────────
-
-#[derive(Clone, Copy)]
-pub enum WaveShape {
-    Sine,
-    Saw,
-    Square,
-    Triangle,
-}
-
-const WAVETABLE_SIZE: usize = 2048;
-const N_SHAPES: usize = 4;
-
-// Parameter indices — shared between the params table, getters and render_note.
-pub const P_SHAPE: usize = 0;
-pub const P_ATTACK: usize = 1;
-pub const P_DECAY: usize = 2;
-pub const P_SUSTAIN: usize = 3;
-pub const P_RELEASE: usize = 4;
-pub const P_NOTE_LEN: usize = 5;
-pub const P_AMP: usize = 6;
-pub const P_LFO_TARGET: usize = 7;
-pub const P_LFO_RATE: usize = 8;
-pub const P_LFO_DEPTH: usize = 9;
-pub const P_DETUNE: usize = 10;
-pub const P_CUTOFF: usize = 11;
-const N_PARAMS: usize = 12;
-
-const SHAPE_NAMES: &[&str] = &["SIN", "SAW", "SQR", "TRI"];
-const LFO_TARGETS: &[&str] = &["OFF", "PITCH", "AMP"];
-
-const WT_PARAMS: [ParamSpec; N_PARAMS] = [
-    ParamSpec {
-        name: "WAVE",
-        min: 0.0,
-        max: 3.0,
-        kind: ParamKind::Choice(SHAPE_NAMES),
-        group: "OSC",
-    },
-    ParamSpec {
-        name: "ATK",
-        min: 0.001,
-        max: 1.0,
-        kind: ParamKind::Float("s"),
-        group: "ENVELOPE",
-    },
-    ParamSpec {
-        name: "DEC",
-        min: 0.001,
-        max: 1.0,
-        kind: ParamKind::Float("s"),
-        group: "ENVELOPE",
-    },
-    ParamSpec {
-        name: "SUS",
-        min: 0.0,
-        max: 1.0,
-        kind: ParamKind::Float(""),
-        group: "ENVELOPE",
-    },
-    ParamSpec {
-        name: "REL",
-        min: 0.01,
-        max: 2.0,
-        kind: ParamKind::Float("s"),
-        group: "ENVELOPE",
-    },
-    ParamSpec {
-        name: "LEN",
-        min: 0.05,
-        max: 2.0,
-        kind: ParamKind::Float("s"),
-        group: "OSC",
-    },
-    ParamSpec {
-        name: "VOL",
-        min: 0.0,
-        max: 1.0,
-        kind: ParamKind::Float(""),
-        group: "OSC",
-    },
-    ParamSpec {
-        name: "DEST",
-        min: 0.0,
-        max: 2.0,
-        kind: ParamKind::Choice(LFO_TARGETS),
-        group: "LFO",
-    },
-    ParamSpec {
-        name: "RATE",
-        min: 0.1,
-        max: 20.0,
-        kind: ParamKind::Float("Hz"),
-        group: "LFO",
-    },
-    ParamSpec {
-        name: "DEPTH",
-        min: 0.0,
-        max: 1.0,
-        kind: ParamKind::Float(""),
-        group: "LFO",
-    },
-    ParamSpec {
-        name: "DETUNE",
-        min: 0.0,
-        max: 50.0,
-        kind: ParamKind::Float("ct"),
-        group: "OSC",
-    },
-    ParamSpec {
-        name: "CUT",
-        min: 100.0,
-        max: 12000.0,
-        kind: ParamKind::Float("Hz"),
-        group: "FILTER",
-    },
-];
-
-/// Wavetable synth with a runtime-editable parameter set (device panel edits
-/// params from the UI thread while notes render on the audio thread, hence
-/// the atomics).
-pub struct WavetableSynth {
-    params: [AtomicU32; N_PARAMS],
-    label: &'static str,
+/// Fallback placeholder plugin if a VST3 binary cannot be loaded.
+pub struct NullPlugin {
+    label: String,
     color: u32,
-    tables: [Arc<Vec<f32>>; N_SHAPES],
 }
 
-impl WavetableSynth {
-    pub fn new(shape: WaveShape, label: &'static str, color: u32) -> Self {
-        let tables = [
-            Arc::new(Self::build_table(&WaveShape::Sine)),
-            Arc::new(Self::build_table(&WaveShape::Saw)),
-            Arc::new(Self::build_table(&WaveShape::Square)),
-            Arc::new(Self::build_table(&WaveShape::Triangle)),
-        ];
-        let defaults: [f32; N_PARAMS] = [
-            match shape {
-                WaveShape::Sine => 0.0,
-                WaveShape::Saw => 1.0,
-                WaveShape::Square => 2.0,
-                WaveShape::Triangle => 3.0,
-            },
-            0.01,    // attack
-            0.1,     // decay
-            0.7,     // sustain
-            0.3,     // release
-            0.5,     // note len
-            0.5,     // amplitude
-            0.0,     // lfo target (off)
-            5.0,     // lfo rate
-            0.3,     // lfo depth
-            0.0,     // detune (cents, total spread)
-            12000.0, // cutoff (Hz)
-        ];
+impl NullPlugin {
+    pub fn new(label: impl Into<String>, color: u32) -> Self {
         Self {
-            params: defaults.map(|v| AtomicU32::new(f32::to_bits(v))),
-            label,
+            label: label.into(),
             color,
-            tables,
         }
     }
-
-    fn get(&self, idx: usize) -> f32 {
-        f32::from_bits(self.params[idx].load(Ordering::Relaxed))
-    }
-
-    fn set(&self, idx: usize, val: f32) {
-        self.params[idx].store(f32::to_bits(val), Ordering::Relaxed);
-    }
-
-    pub fn with_adsr(self, attack: f32, decay: f32, sustain: f32, release: f32) -> Self {
-        self.set(P_ATTACK, attack);
-        self.set(P_DECAY, decay);
-        self.set(P_SUSTAIN, sustain);
-        self.set(P_RELEASE, release);
-        self
-    }
-
-    pub fn with_amplitude(self, amplitude: f32) -> Self {
-        self.set(P_AMP, amplitude);
-        self
-    }
-
-    /// Two-oscillator unison spread, in cents.
-    pub fn with_detune(self, cents: f32) -> Self {
-        self.set(P_DETUNE, cents);
-        self
-    }
-
-    /// One-pole lowpass cutoff in Hz.
-    pub fn with_cutoff(self, hz: f32) -> Self {
-        self.set(P_CUTOFF, hz);
-        self
-    }
-
-    fn build_table(shape: &WaveShape) -> Vec<f32> {
-        (0..WAVETABLE_SIZE)
-            .map(|i| {
-                let p = i as f64 / WAVETABLE_SIZE as f64;
-                match shape {
-                    WaveShape::Sine => (2.0 * PI * p).sin() as f32,
-                    WaveShape::Saw => (2.0 * p - 1.0) as f32,
-                    WaveShape::Square => {
-                        if p < 0.5 {
-                            1.0
-                        } else {
-                            -1.0
-                        }
-                    }
-                    WaveShape::Triangle => {
-                        let t = p * 2.0;
-                        if t < 1.0 {
-                            (2.0 * t - 1.0) as f32
-                        } else {
-                            (3.0 - 2.0 * t) as f32
-                        }
-                    }
-                }
-            })
-            .collect()
-    }
 }
 
-impl InstrumentPlugin for WavetableSynth {
+impl InstrumentPlugin for NullPlugin {
     fn short_label(&self) -> &str {
-        self.label
+        &self.label
     }
 
     fn badge_color(&self) -> u32 {
         self.color
     }
 
-    fn params(&self) -> &'static [ParamSpec] {
-        &WT_PARAMS
-    }
-
-    fn get_param(&self, idx: usize) -> f32 {
-        self.get(idx)
-    }
-
-    fn set_param(&self, idx: usize, val: f32) {
-        let spec = &WT_PARAMS[idx];
-        self.set(idx, val.clamp(spec.min, spec.max));
-    }
-
-    fn render_note(
-        &self,
-        midi_pitch: u8,
-        hold_secs: Option<f32>,
-    ) -> Box<dyn Source<Item = f32> + Send> {
-        let freq = 440.0 * 2.0_f64.powf((midi_pitch as f64 - 69.0) / 12.0);
-        let sr = 44100_u32;
-        let note_len = hold_secs.unwrap_or_else(|| self.get(P_NOTE_LEN)).max(0.01);
-        let release = self.get(P_RELEASE);
-        let total = ((note_len + release) * sr as f32) as u64;
-        let shape_idx = (self.get(P_SHAPE).round() as usize).min(N_SHAPES - 1);
-        let half_spread = 2.0_f64.powf(self.get(P_DETUNE) as f64 / 2.0 / 1200.0);
-        let phase_inc = freq / sr as f64;
-        let cutoff = self.get(P_CUTOFF) as f64;
-        Box::new(WavetableSource {
-            table: Arc::clone(&self.tables[shape_idx]),
-            phase_a: 0.0,
-            // Offset start phase so the two oscillators don't begin aligned.
-            phase_b: 0.37,
-            inc_a: phase_inc * half_spread,
-            inc_b: phase_inc / half_spread,
-            lp_alpha: (1.0 - (-2.0 * PI * cutoff / sr as f64).exp()) as f32,
-            lp_state: 0.0,
-            current: 0,
-            total,
-            sample_rate: sr,
-            attack: self.get(P_ATTACK),
-            decay: self.get(P_DECAY),
-            sustain: self.get(P_SUSTAIN),
-            release,
-            note_len,
-            amplitude: self.get(P_AMP),
-            lfo_target: self.get(P_LFO_TARGET).round() as u8,
-            lfo_rate: self.get(P_LFO_RATE),
-            lfo_depth: self.get(P_LFO_DEPTH),
-        })
-    }
-}
-
-struct WavetableSource {
-    table: Arc<Vec<f32>>,
-    phase_a: f64,
-    phase_b: f64,
-    inc_a: f64,
-    inc_b: f64,
-    lp_alpha: f32,
-    lp_state: f32,
-    current: u64,
-    total: u64,
-    sample_rate: u32,
-    attack: f32,
-    decay: f32,
-    sustain: f32,
-    release: f32,
-    note_len: f32,
-    amplitude: f32,
-    /// 0 = off, 1 = pitch (vibrato), 2 = amplitude (tremolo).
-    lfo_target: u8,
-    lfo_rate: f32,
-    lfo_depth: f32,
-}
-
-impl WavetableSource {
-    /// Level while the key is held (attack → decay → sustain).
-    fn gate_level(&self, t: f32) -> f32 {
-        if t < self.attack {
-            t / self.attack
-        } else if t < self.attack + self.decay {
-            let dt = (t - self.attack) / self.decay;
-            1.0 - dt * (1.0 - self.sustain)
-        } else {
-            self.sustain
-        }
-    }
-
-    /// Release ramps from whatever level the envelope had when the key was
-    /// let go, so short notes don't click.
-    fn envelope(&self, t: f32) -> f32 {
-        if t < self.note_len {
-            self.gate_level(t)
-        } else {
-            let dt = ((t - self.note_len) / self.release).min(1.0);
-            self.gate_level(self.note_len) * (1.0 - dt)
-        }
-    }
-
-    fn read(&self, phase: f64) -> f32 {
-        let n = self.table.len();
-        let idx = phase.fract() * n as f64;
-        let i0 = idx.floor() as usize % n;
-        let i1 = (i0 + 1) % n;
-        let frac = (idx - idx.floor()) as f32;
-        self.table[i0] * (1.0 - frac) + self.table[i1] * frac
-    }
-}
-
-impl Iterator for WavetableSource {
-    type Item = f32;
-
-    fn next(&mut self) -> Option<f32> {
-        if self.current >= self.total {
-            return None;
-        }
-        let t = self.current as f32 / self.sample_rate as f32;
-
-        let sample = 0.5 * (self.read(self.phase_a) + self.read(self.phase_b));
-        self.lp_state += self.lp_alpha * (sample - self.lp_state);
-
-        let lfo = (2.0 * PI * self.lfo_rate as f64 * t as f64).sin();
-        let amp_mod = if self.lfo_target == 2 {
-            // Tremolo: modulate down from full amplitude.
-            1.0 - self.lfo_depth * 0.5 * (1.0 + lfo as f32)
-        } else {
-            1.0
-        };
-
-        let out = (self.lp_state * self.envelope(t) * self.amplitude * amp_mod).clamp(-1.0, 1.0);
-        let pitch_mod = if self.lfo_target == 1 {
-            // Vibrato: ±1 semitone at full depth.
-            2.0_f64.powf(lfo * self.lfo_depth as f64 / 12.0)
-        } else {
-            1.0
-        };
-        self.phase_a += self.inc_a * pitch_mod;
-        self.phase_b += self.inc_b * pitch_mod;
-        self.current += 1;
-        Some(out)
-    }
-}
-
-impl Source for WavetableSource {
-    fn current_span_len(&self) -> Option<usize> {
-        None
-    }
-    fn channels(&self) -> std::num::NonZero<u16> {
-        std::num::NonZero::new(1).unwrap()
-    }
-    fn sample_rate(&self) -> std::num::NonZero<u32> {
-        std::num::NonZero::new(self.sample_rate).unwrap()
-    }
-    fn total_duration(&self) -> Option<Duration> {
-        None
+    fn plugin_name(&self) -> &str {
+        "Unavailable"
     }
 }
 
@@ -548,6 +210,12 @@ impl AudioEngine {
         self.mixer.add(src);
     }
 
+    pub fn attach_plugin(&self, plugin: &dyn InstrumentPlugin) {
+        if let Some(src) = plugin.take_audio_source(Arc::clone(&self.master_vol)) {
+            self.mixer.add(src);
+        }
+    }
+
     pub fn trigger_plugin(
         &self,
         plugin: &dyn InstrumentPlugin,
@@ -555,10 +223,9 @@ impl AudioEngine {
         hold_secs: Option<f32>,
         gain: f32,
     ) {
+        self.attach_plugin(plugin);
         let pitch = midi_pitch.unwrap_or(60);
-        let vol = f32::from_bits(self.master_vol.load(Ordering::Relaxed)) * gain;
-        let src = plugin.render_note(pitch, hold_secs);
-        self.mixer.add(src.amplify(vol));
+        plugin.trigger_note(pitch, hold_secs, gain);
     }
 }
 

@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gpui::{
     ClickEvent, Context, FontWeight, IntoElement, MouseButton, MouseDownEvent, SharedString,
     deferred, div, prelude::*, px, rgb,
@@ -14,17 +16,20 @@ const MENU_NAMES: &[&str] = &[
 ];
 const SCOPE_BARS: usize = 36;
 
-type Action = fn(&mut Daw, &mut Context<Daw>);
+type Action = Rc<dyn Fn(&mut Daw, &mut Context<Daw>)>;
 
 struct MenuEntry {
     label: String,
     action: Action,
 }
 
-fn entry(label: impl Into<String>, action: Action) -> MenuEntry {
+fn entry(
+    label: impl Into<String>,
+    action: impl Fn(&mut Daw, &mut Context<Daw>) + 'static,
+) -> MenuEntry {
     MenuEntry {
         label: label.into(),
-        action,
+        action: Rc::new(action),
     }
 }
 
@@ -53,11 +58,20 @@ fn menu_items(d: &Daw, menu: usize) -> Vec<MenuEntry> {
                 }
             }),
         ],
-        2 => vec![entry("Channel (synth)", |d, _| {
-            d.add_track();
-            d.selected_track = Some(d.tracks.len() - 1);
-            d.status = Some("Added channel".into());
-        })],
+        2 => {
+            let mut items = vec![entry("Channel (synth)", |d, _| {
+                d.add_track();
+                d.selected_track = Some(d.tracks.len() - 1);
+                d.status = Some("Added channel".into());
+            })];
+            for desc in d.available_plugins.iter().take(10).cloned() {
+                let label = format!("VST3: {}", desc.name);
+                items.push(entry(label, move |d, _| {
+                    d.add_vst_track(&desc);
+                }));
+            }
+            items
+        }
         3 => vec![
             entry("New pattern", |d, _| {
                 if let Some(t) = d.selected_track {
@@ -120,6 +134,9 @@ fn menu_items(d: &Daw, menu: usize) -> Vec<MenuEntry> {
             }),
             entry("Unmute all channels", |d, _| {
                 d.tracks.iter_mut().for_each(|t| t.muted = false)
+            }),
+            entry("Rescan VST3 plugins", |d, _| {
+                d.rescan_plugins();
             }),
         ],
         _ => vec![entry("About Enableaton", |d, _| {
@@ -198,7 +215,7 @@ impl Daw {
                     .border_color(rgb(BEVEL))
                     .shadow_md();
                 for (i_idx, entry) in menu_items(self, m_idx).into_iter().enumerate() {
-                    let action = entry.action;
+                    let action = Rc::clone(&entry.action);
                     list = list.child(
                         div()
                             .id(SharedString::from(format!("menu-{m_idx}-{i_idx}")))
@@ -315,6 +332,7 @@ impl Daw {
                     this.playing = false;
                     this.play_pos = 0.0;
                     this.stop_tick();
+                    this.stop_all_notes();
                     cx.notify();
                 }),
             ))

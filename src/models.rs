@@ -146,6 +146,18 @@ impl Instrument {
         }
     }
 
+    pub fn all_notes_off(&self) {
+        if let Instrument::Plugin(p) = self {
+            p.all_notes_off();
+        }
+    }
+
+    pub fn set_mix(&self, gain: f32, pan: f32) {
+        if let Instrument::Plugin(p) = self {
+            p.set_mix(gain, pan);
+        }
+    }
+
     /// Called every step while a clip is under the playhead.
     pub fn trigger_step(
         &self,

@@ -10,9 +10,53 @@
 
 use std::sync::Arc;
 
-use crate::audio::{SampleType, WaveShape, WavetableSynth};
+use crate::audio::{InstrumentPlugin, NullPlugin, SampleType};
 use crate::models::{Clip, DrumPad, Instrument, Note, PatternData, Track};
 use crate::theme::*;
+use crate::vst3::{PluginDescriptor, Vst3Module, Vst3Plugin, find_wavetable_plugin};
+
+struct WtBank {
+    desc: PluginDescriptor,
+    module: Arc<Vst3Module>,
+}
+
+impl WtBank {
+    fn discover() -> Option<Self> {
+        let desc = find_wavetable_plugin()?;
+        let module = Vst3Module::load(&desc.path).ok()?;
+        Some(Self { desc, module })
+    }
+
+    fn instantiate(
+        &self,
+        label: &str,
+        color: u32,
+        configure: impl FnOnce(&Vst3Plugin),
+    ) -> Arc<dyn InstrumentPlugin> {
+        match Vst3Plugin::from_module(Arc::clone(&self.module), &self.desc, label, color) {
+            Ok(plugin) => {
+                configure(&plugin);
+                Arc::new(plugin)
+            }
+            Err(e) => {
+                eprintln!("warning: failed to instantiate {label}: {e}");
+                Arc::new(NullPlugin::new(label, color))
+            }
+        }
+    }
+}
+
+fn make_synth(
+    bank: Option<&WtBank>,
+    label: &str,
+    color: u32,
+    configure: impl FnOnce(&Vst3Plugin),
+) -> Arc<dyn InstrumentPlugin> {
+    match bank {
+        Some(b) => b.instantiate(label, color, configure),
+        None => Arc::new(NullPlugin::new(label, color)),
+    }
+}
 
 /// One chord per bar, 4 bars per pattern.
 const PROGRESSION: [[u8; 3]; 4] = [
@@ -147,7 +191,7 @@ fn drums() -> Track {
     }
 }
 
-fn bass() -> Track {
+fn bass(bank: Option<&WtBank>) -> Track {
     // Per-bar rhythm: (start beat, duration, octave offset).
     const RHYTHM: [(f32, f32, u8); 6] = [
         (0.0, 0.5, 0),
@@ -167,12 +211,15 @@ fn bass() -> Track {
         })
         .collect();
 
-    let synth = Arc::new(
-        WavetableSynth::new(WaveShape::Saw, "BS", 0x1a2a6a)
-            .with_adsr(0.004, 0.12, 0.65, 0.08)
-            .with_cutoff(650.0)
-            .with_amplitude(0.42),
-    );
+    let synth = make_synth(bank, "BS", 0x1a2a6a, |p| {
+        p.set_param_by_name("WAVE", 1.0);
+        p.set_param_by_name("ATK", 0.004);
+        p.set_param_by_name("DEC", 0.12);
+        p.set_param_by_name("SUS", 0.65);
+        p.set_param_by_name("REL", 0.08);
+        p.set_param_by_name("CUT", 650.0);
+        p.set_param_by_name("VOL", 0.42);
+    });
     Track {
         name: "Bass".into(),
         color: TRACK_COLORS[5],
@@ -184,7 +231,7 @@ fn bass() -> Track {
     }
 }
 
-fn arp() -> Track {
+fn arp(bank: Option<&WtBank>) -> Track {
     // Index into [root, third, fifth, root + octave].
     const SEQ: [usize; 16] = [0, 1, 2, 3, 2, 3, 1, 2, 0, 1, 2, 3, 2, 3, 1, 3];
     let notes = PROGRESSION
@@ -198,13 +245,16 @@ fn arp() -> Track {
         })
         .collect();
 
-    let synth = Arc::new(
-        WavetableSynth::new(WaveShape::Saw, "AR", 0x143d35)
-            .with_adsr(0.003, 0.12, 0.2, 0.1)
-            .with_detune(14.0)
-            .with_cutoff(3200.0)
-            .with_amplitude(0.24),
-    );
+    let synth = make_synth(bank, "AR", 0x143d35, |p| {
+        p.set_param_by_name("WAVE", 1.0);
+        p.set_param_by_name("ATK", 0.003);
+        p.set_param_by_name("DEC", 0.12);
+        p.set_param_by_name("SUS", 0.2);
+        p.set_param_by_name("REL", 0.1);
+        p.set_param_by_name("DETUNE", 14.0);
+        p.set_param_by_name("CUT", 3200.0);
+        p.set_param_by_name("VOL", 0.24);
+    });
     Track {
         name: "Arp".into(),
         color: TRACK_COLORS[2],
@@ -216,7 +266,7 @@ fn arp() -> Track {
     }
 }
 
-fn lead() -> Track {
+fn lead(bank: Option<&WtBank>) -> Track {
     // (start beat, duration, pitch)
     const VERSE: &[(f32, f32, u8)] = &[
         // Am
@@ -257,20 +307,19 @@ fn lead() -> Track {
             .collect::<Vec<_>>()
     };
 
-    let synth = Arc::new(
-        WavetableSynth::new(WaveShape::Saw, "LD", 0x4a2a14)
-            .with_adsr(0.02, 0.1, 0.7, 0.25)
-            .with_detune(18.0)
-            .with_cutoff(4500.0)
-            .with_amplitude(0.24),
-    );
-    // Gentle vibrato.
-    {
-        use crate::audio::{InstrumentPlugin, P_LFO_DEPTH, P_LFO_RATE, P_LFO_TARGET};
-        synth.set_param(P_LFO_TARGET, 1.0);
-        synth.set_param(P_LFO_RATE, 5.5);
-        synth.set_param(P_LFO_DEPTH, 0.12);
-    }
+    let synth = make_synth(bank, "LD", 0x4a2a14, |p| {
+        p.set_param_by_name("WAVE", 1.0);
+        p.set_param_by_name("ATK", 0.02);
+        p.set_param_by_name("DEC", 0.1);
+        p.set_param_by_name("SUS", 0.7);
+        p.set_param_by_name("REL", 0.25);
+        p.set_param_by_name("DETUNE", 18.0);
+        p.set_param_by_name("CUT", 4500.0);
+        p.set_param_by_name("VOL", 0.24);
+        p.set_param_by_name("DEST", 1.0);
+        p.set_param_by_name("RATE", 5.5);
+        p.set_param_by_name("DEPTH", 0.12);
+    });
 
     let mut c = clips(0, &[48, 80, 96]);
     c.extend(clips(1, &[64]));
@@ -288,20 +337,23 @@ fn lead() -> Track {
     }
 }
 
-fn pad() -> Track {
+fn pad(bank: Option<&WtBank>) -> Track {
     let notes = PROGRESSION
         .iter()
         .enumerate()
         .flat_map(|(bar, chord)| chord.iter().map(move |&p| note(p, bar as f32 * 4.0, 3.9)))
         .collect();
 
-    let synth = Arc::new(
-        WavetableSynth::new(WaveShape::Saw, "PD", 0x3a2050)
-            .with_adsr(0.45, 0.3, 0.8, 0.6)
-            .with_detune(22.0)
-            .with_cutoff(1400.0)
-            .with_amplitude(0.11),
-    );
+    let synth = make_synth(bank, "PD", 0x3a2050, |p| {
+        p.set_param_by_name("WAVE", 1.0);
+        p.set_param_by_name("ATK", 0.45);
+        p.set_param_by_name("DEC", 0.3);
+        p.set_param_by_name("SUS", 0.8);
+        p.set_param_by_name("REL", 0.6);
+        p.set_param_by_name("DETUNE", 22.0);
+        p.set_param_by_name("CUT", 1400.0);
+        p.set_param_by_name("VOL", 0.11);
+    });
     Track {
         name: "Pad".into(),
         color: TRACK_COLORS[1],
@@ -314,5 +366,15 @@ fn pad() -> Track {
 }
 
 pub fn tracks() -> Vec<Track> {
-    vec![drums(), bass(), arp(), lead(), pad()]
+    let bank = WtBank::discover();
+    if bank.is_none() {
+        eprintln!("warning: enableton_wavetable VST3 plugin not found; demo synths will be silent");
+    }
+    vec![
+        drums(),
+        bass(bank.as_ref()),
+        arp(bank.as_ref()),
+        lead(bank.as_ref()),
+        pad(bank.as_ref()),
+    ]
 }

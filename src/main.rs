@@ -4,6 +4,7 @@ mod demo;
 mod models;
 mod theme;
 mod ui;
+mod vst3;
 
 use gpui::{Bounds, KeyBinding, WindowBounds, WindowOptions, actions, prelude::*, px, size};
 
