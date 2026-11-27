@@ -1,8 +1,8 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use libloading::{Library, Symbol};
 use vst3::ComPtr;
@@ -57,8 +57,18 @@ impl Drop for Vst3Module {
     }
 }
 
+static MODULE_CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<Vst3Module>>>> = OnceLock::new();
+
 impl Vst3Module {
     pub fn load(path: &Path) -> Result<Arc<Self>, String> {
+        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let cache = MODULE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(guard) = cache.lock()
+            && let Some(existing) = guard.get(&canonical)
+        {
+            return Ok(Arc::clone(existing));
+        }
+
         let bin_path = resolve_binary_path(path)
             .ok_or_else(|| format!("could not resolve VST3 binary inside {}", path.display()))?;
 
@@ -130,13 +140,17 @@ impl Vst3Module {
             let factory = ComPtr::<IPluginFactory>::from_raw(raw_factory.cast())
                 .ok_or_else(|| format!("GetPluginFactory returned null in {}", path.display()))?;
 
-            Ok(Arc::new(Self {
+            let module = Arc::new(Self {
                 factory: ManuallyDrop::new(factory),
                 #[cfg(target_os = "macos")]
                 _bundle: bundle_guard,
                 exit_fn,
                 _library: library,
-            }))
+            });
+            if let Ok(mut guard) = cache.lock() {
+                guard.insert(canonical, Arc::clone(&module));
+            }
+            Ok(module)
         }
     }
 

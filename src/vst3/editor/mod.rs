@@ -80,6 +80,16 @@ impl Vst3EditorWindow {
             ));
         }
 
+        let mut initial_rect = ViewRect {
+            left: 0,
+            top: 0,
+            right: width,
+            bottom: height,
+        };
+        unsafe {
+            view.onSize(&mut initial_rect);
+        }
+
         platform.show();
 
         Ok(Self {
@@ -104,6 +114,8 @@ impl Vst3EditorWindow {
 
 impl Drop for Vst3EditorWindow {
     fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        self.platform.detach();
         unsafe {
             self.view.removed();
             self.view.setFrame(std::ptr::null_mut());

@@ -20,7 +20,7 @@ pub fn platform_type() -> FIDString {
 
 struct DelegateIvars {
     closed: Rc<Cell<bool>>,
-    view_ptr: *mut IPlugView,
+    view_ptr: Cell<*mut IPlugView>,
     resizing: Cell<bool>,
 }
 
@@ -40,9 +40,32 @@ define_class!(
             self.ivars().closed.set(true);
         }
 
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn window_did_become_key(&self, _notification: &NSNotification) {
+            let vp = self.ivars().view_ptr.get();
+            if !vp.is_null() {
+                unsafe {
+                    let view = &*vp;
+                    ((*view.vtbl).onFocus)(vp, 1);
+                }
+            }
+        }
+
+        #[unsafe(method(windowDidResignKey:))]
+        fn window_did_resign_key(&self, _notification: &NSNotification) {
+            let vp = self.ivars().view_ptr.get();
+            if !vp.is_null() {
+                unsafe {
+                    let view = &*vp;
+                    ((*view.vtbl).onFocus)(vp, 0);
+                }
+            }
+        }
+
         #[unsafe(method(windowDidResize:))]
         fn window_did_resize(&self, notification: &NSNotification) {
-            if self.ivars().resizing.get() || self.ivars().view_ptr.is_null() {
+            let vp = self.ivars().view_ptr.get();
+            if self.ivars().resizing.get() || vp.is_null() {
                 return;
             }
             let Some(obj) = notification.object() else {
@@ -60,8 +83,8 @@ define_class!(
                 bottom: bounds.size.height.round() as i32,
             };
             unsafe {
-                let view = &*self.ivars().view_ptr;
-                ((*view.vtbl).onSize)(self.ivars().view_ptr, &mut rect);
+                let view = &*vp;
+                ((*view.vtbl).onSize)(vp, &mut rect);
             }
         }
     }
@@ -76,7 +99,7 @@ impl EditorWindowDelegate {
         let this: Allocated<Self> = mtm.alloc();
         let this = this.set_ivars(DelegateIvars {
             closed,
-            view_ptr,
+            view_ptr: Cell::new(view_ptr),
             resizing: Cell::new(false),
         });
         unsafe { msg_send![super(this), init] }
@@ -164,6 +187,11 @@ impl PlatformEditorWindow {
         _frame: &vst3::ComWrapper<HostPlugFrame>,
     ) -> bool {
         !self.closed.get()
+    }
+
+    pub fn detach(&self) {
+        self.delegate.ivars().view_ptr.set(std::ptr::null_mut());
+        self.window.setDelegate(None);
     }
 }
 

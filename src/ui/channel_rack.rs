@@ -254,6 +254,7 @@ impl Daw {
             }))
             .child(SharedString::from(name));
 
+        let is_plugin = matches!(kind, RowKind::Notes { .. });
         let content: AnyElement = match kind {
             RowKind::Steps { lane, steps } => {
                 let mut cells = div().flex_none().flex().flex_row().items_center();
@@ -384,6 +385,36 @@ impl Daw {
                     .child(SharedString::from(format!("{}", t_idx + 1))),
             )
             .child(name_btn)
+            .when(is_plugin, |d| {
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("ch-gui-{r_idx}")))
+                        .flex_none()
+                        .w(px(18.))
+                        .h(px(18.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(2.))
+                        .bg(raised(SURFACE2))
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .text_size(px(10.))
+                        .text_color(rgb(TEXT_DIM))
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(rgb(BEVEL)).text_color(rgb(ACCENT)))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                            this.selected_track = Some(t_idx);
+                            this.open_plugin_editor(t_idx, cx);
+                            if !this.vst_editors.contains_key(&t_idx) {
+                                this.show_piano_roll = true;
+                                this.show_device = true;
+                            }
+                            cx.notify();
+                        }))
+                        .child("⚙"),
+                )
+            })
             .child(content)
             // Selection indicator (FL's green bar right of the row).
             .child(

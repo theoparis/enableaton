@@ -1,21 +1,253 @@
 use std::cell::UnsafeCell;
-use std::ffi::c_void;
+use std::collections::HashMap;
+use std::ffi::{CStr, CString, c_void};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use vst3::Steinberg::Vst::{
-    Event, IComponentHandler, IComponentHandlerTrait, IEventList, IEventListTrait,
-    IHostApplication, IHostApplicationTrait, IParamValueQueue, IParamValueQueueTrait,
-    IParameterChanges, IParameterChangesTrait, ParamID, ParamValue, String128,
+    Event, IAttributeList, IAttributeList_::AttrID, IAttributeListTrait, IComponentHandler,
+    IComponentHandlerTrait, IEventList, IEventListTrait, IHostApplication, IHostApplicationTrait,
+    IMessage, IMessageTrait, IParamValueQueue, IParamValueQueueTrait, IParameterChanges,
+    IParameterChangesTrait, ParamID, ParamValue, RestartFlags_, String128, TChar,
 };
 use vst3::Steinberg::{
-    IBStream, IBStream_::IStreamSeekMode_, IBStreamTrait, IPlugFrame, IPlugFrameTrait, IPlugView,
-    TUID, ViewRect, int32, int64, kInvalidArgument, kNotImplemented, kResultFalse, kResultOk,
-    tresult,
+    FIDString, IBStream, IBStream_::IStreamSeekMode_, IBStreamTrait, IPlugFrame, IPlugFrameTrait,
+    IPlugView, TUID, ViewRect, int32, int64, kInvalidArgument, kNoInterface, kNotImplemented,
+    kResultFalse, kResultOk, tresult, uint32,
 };
-use vst3::{Class, ComWrapper};
+use vst3::com_scrape_types::{Guid, Unknown};
+use vst3::{Class, ComWrapper, Interface};
 
 use super::util::str_to_utf16_buf;
+
+// ── HostMessage & HostAttributeList ───────────────────────────────────────────
+
+enum AttrVal {
+    Int(int64),
+    Float(f64),
+    Str(Vec<u16>),
+    Bin(Vec<u8>),
+}
+
+pub struct HostAttributeList {
+    attrs: Mutex<HashMap<String, AttrVal>>,
+}
+
+impl HostAttributeList {
+    fn new() -> Self {
+        Self {
+            attrs: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl Class for HostAttributeList {
+    type Interfaces = (IAttributeList,);
+}
+
+unsafe fn attr_key(id: AttrID) -> Option<String> {
+    if id.is_null() {
+        None
+    } else {
+        Some(unsafe { CStr::from_ptr(id) }.to_string_lossy().into_owned())
+    }
+}
+
+impl IAttributeListTrait for HostAttributeList {
+    unsafe fn setInt(&self, id: AttrID, value: int64) -> tresult {
+        let Some(k) = (unsafe { attr_key(id) }) else {
+            return kInvalidArgument;
+        };
+        if let Ok(mut m) = self.attrs.lock() {
+            m.insert(k, AttrVal::Int(value));
+            kResultOk
+        } else {
+            kResultFalse
+        }
+    }
+
+    unsafe fn getInt(&self, id: AttrID, value: *mut int64) -> tresult {
+        if value.is_null() {
+            return kInvalidArgument;
+        }
+        let Some(k) = (unsafe { attr_key(id) }) else {
+            return kInvalidArgument;
+        };
+        if let Ok(m) = self.attrs.lock()
+            && let Some(AttrVal::Int(v)) = m.get(&k)
+        {
+            unsafe {
+                *value = *v;
+            }
+            return kResultOk;
+        }
+        kResultFalse
+    }
+
+    unsafe fn setFloat(&self, id: AttrID, value: f64) -> tresult {
+        let Some(k) = (unsafe { attr_key(id) }) else {
+            return kInvalidArgument;
+        };
+        if let Ok(mut m) = self.attrs.lock() {
+            m.insert(k, AttrVal::Float(value));
+            kResultOk
+        } else {
+            kResultFalse
+        }
+    }
+
+    unsafe fn getFloat(&self, id: AttrID, value: *mut f64) -> tresult {
+        if value.is_null() {
+            return kInvalidArgument;
+        }
+        let Some(k) = (unsafe { attr_key(id) }) else {
+            return kInvalidArgument;
+        };
+        if let Ok(m) = self.attrs.lock()
+            && let Some(AttrVal::Float(v)) = m.get(&k)
+        {
+            unsafe {
+                *value = *v;
+            }
+            return kResultOk;
+        }
+        kResultFalse
+    }
+
+    unsafe fn setString(&self, id: AttrID, string: *const TChar) -> tresult {
+        if string.is_null() {
+            return kInvalidArgument;
+        }
+        let Some(k) = (unsafe { attr_key(id) }) else {
+            return kInvalidArgument;
+        };
+        let mut len = 0usize;
+        while unsafe { *string.add(len) } != 0 {
+            len += 1;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(string, len + 1) };
+        if let Ok(mut m) = self.attrs.lock() {
+            m.insert(k, AttrVal::Str(slice.to_vec()));
+            kResultOk
+        } else {
+            kResultFalse
+        }
+    }
+
+    unsafe fn getString(&self, id: AttrID, string: *mut TChar, size_in_bytes: uint32) -> tresult {
+        if string.is_null() || size_in_bytes < 2 {
+            return kInvalidArgument;
+        }
+        let Some(k) = (unsafe { attr_key(id) }) else {
+            return kInvalidArgument;
+        };
+        if let Ok(m) = self.attrs.lock()
+            && let Some(AttrVal::Str(v)) = m.get(&k)
+        {
+            let max_chars = (size_in_bytes as usize) / std::mem::size_of::<TChar>();
+            let n = v.len().min(max_chars);
+            unsafe {
+                std::ptr::copy_nonoverlapping(v.as_ptr(), string, n);
+                if n > 0 {
+                    *string.add(n - 1) = 0;
+                }
+            }
+            return kResultOk;
+        }
+        kResultFalse
+    }
+
+    unsafe fn setBinary(&self, id: AttrID, data: *const c_void, size_in_bytes: uint32) -> tresult {
+        if data.is_null() && size_in_bytes > 0 {
+            return kInvalidArgument;
+        }
+        let Some(k) = (unsafe { attr_key(id) }) else {
+            return kInvalidArgument;
+        };
+        let bytes = if size_in_bytes == 0 {
+            Vec::new()
+        } else {
+            unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size_in_bytes as usize) }
+                .to_vec()
+        };
+        if let Ok(mut m) = self.attrs.lock() {
+            m.insert(k, AttrVal::Bin(bytes));
+            kResultOk
+        } else {
+            kResultFalse
+        }
+    }
+
+    unsafe fn getBinary(
+        &self,
+        id: AttrID,
+        data: *mut *const c_void,
+        size_in_bytes: *mut uint32,
+    ) -> tresult {
+        if data.is_null() || size_in_bytes.is_null() {
+            return kInvalidArgument;
+        }
+        let Some(k) = (unsafe { attr_key(id) }) else {
+            return kInvalidArgument;
+        };
+        if let Ok(m) = self.attrs.lock()
+            && let Some(AttrVal::Bin(v)) = m.get(&k)
+        {
+            unsafe {
+                *data = v.as_ptr().cast::<c_void>();
+                *size_in_bytes = v.len() as uint32;
+            }
+            return kResultOk;
+        }
+        kResultFalse
+    }
+}
+
+pub struct HostMessage {
+    msg_id: Mutex<CString>,
+    attrs: ComWrapper<HostAttributeList>,
+}
+
+impl HostMessage {
+    fn new() -> Self {
+        Self {
+            msg_id: Mutex::new(CString::default()),
+            attrs: ComWrapper::new(HostAttributeList::new()),
+        }
+    }
+}
+
+impl Class for HostMessage {
+    type Interfaces = (IMessage,);
+}
+
+impl IMessageTrait for HostMessage {
+    unsafe fn getMessageID(&self) -> FIDString {
+        // Return a stable pointer for the lifetime of the CString; callers copy or use it immediately.
+        if let Ok(guard) = self.msg_id.lock() {
+            guard.as_ptr()
+        } else {
+            c"".as_ptr()
+        }
+    }
+
+    unsafe fn setMessageID(&self, id: FIDString) {
+        if id.is_null() {
+            return;
+        }
+        let cstr = unsafe { CStr::from_ptr(id) }.to_owned();
+        if let Ok(mut guard) = self.msg_id.lock() {
+            *guard = cstr;
+        }
+    }
+
+    unsafe fn getAttributes(&self) -> *mut IAttributeList {
+        self.attrs
+            .as_com_ref::<IAttributeList>()
+            .map(|r| r.as_ptr())
+            .unwrap_or(std::ptr::null_mut())
+    }
+}
 
 // ── HostApplication ───────────────────────────────────────────────────────────
 
@@ -37,14 +269,31 @@ impl IHostApplicationTrait for HostApplication {
 
     unsafe fn createInstance(
         &self,
-        _cid: *mut TUID,
-        _iid: *mut TUID,
+        cid: *mut TUID,
+        iid: *mut TUID,
         obj: *mut *mut c_void,
     ) -> tresult {
-        if !obj.is_null() {
-            unsafe {
-                *obj = std::ptr::null_mut();
+        if obj.is_null() {
+            return kInvalidArgument;
+        }
+        unsafe {
+            *obj = std::ptr::null_mut();
+        }
+        if cid.is_null() || iid.is_null() {
+            return kInvalidArgument;
+        }
+        let req_cid = unsafe { *(cid as *const Guid) };
+        if req_cid == IMessage::IID {
+            let req_iid = unsafe { *(iid as *const Guid) };
+            let msg = ComWrapper::new(HostMessage::new());
+            let ptr = msg.as_com_ref::<IMessage>().unwrap().as_ptr();
+            if let Some(iface) = unsafe { IMessage::query_interface(ptr, &req_iid) } {
+                unsafe {
+                    *obj = iface;
+                }
+                return kResultOk;
             }
+            return kNoInterface;
         }
         kNotImplemented
     }
@@ -63,6 +312,7 @@ pub struct HostComponentHandler {
     cached_norms: Arc<Vec<AtomicU32>>,
     audio_param_queue: Arc<Mutex<Vec<PendingParamChange>>>,
     ui_dirty: Arc<AtomicBool>,
+    resync_params: Arc<AtomicBool>,
 }
 
 impl HostComponentHandler {
@@ -71,12 +321,14 @@ impl HostComponentHandler {
         cached_norms: Arc<Vec<AtomicU32>>,
         audio_param_queue: Arc<Mutex<Vec<PendingParamChange>>>,
         ui_dirty: Arc<AtomicBool>,
+        resync_params: Arc<AtomicBool>,
     ) -> Self {
         Self {
             param_ids,
             cached_norms,
             audio_param_queue,
             ui_dirty,
+            resync_params,
         }
     }
 }
@@ -109,7 +361,13 @@ impl IComponentHandlerTrait for HostComponentHandler {
         kResultOk
     }
 
-    unsafe fn restartComponent(&self, _flags: int32) -> tresult {
+    unsafe fn restartComponent(&self, flags: int32) -> tresult {
+        const RESYNC_MASK: i32 =
+            RestartFlags_::kParamValuesChanged | RestartFlags_::kReloadComponent;
+        if (flags & RESYNC_MASK) != 0 {
+            self.resync_params.store(true, Ordering::Relaxed);
+            self.ui_dirty.store(true, Ordering::Relaxed);
+        }
         kResultOk
     }
 }

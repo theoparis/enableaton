@@ -7,10 +7,11 @@ use std::time::Duration;
 use rodio::source::Source;
 use vst3::Steinberg::Vst::{
     AudioBusBuffers, AudioBusBuffers__type0, BusDirections_, Event, Event_, Event__type0,
-    IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentTrait, IEditController,
-    IEditControllerTrait, IHostApplication, IUnitInfo, IUnitInfoTrait, MediaTypes_, NoteOffEvent,
-    NoteOnEvent, ParamID, ParameterInfo, ParameterInfo_, ProcessData, ProcessModes_, ProcessSetup,
-    SpeakerArr, SymbolicSampleSizes_, UnitID, UnitInfo,
+    IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentTrait, IConnectionPoint,
+    IConnectionPointTrait, IEditController, IEditControllerTrait, IHostApplication, IUnitInfo,
+    IUnitInfoTrait, MediaTypes_, NoteOffEvent, NoteOnEvent, ParamID, ParameterInfo, ParameterInfo_,
+    ProcessContext, ProcessContext_, ProcessData, ProcessModes_, ProcessSetup, ProgramListInfo,
+    SpeakerArr, String128, SymbolicSampleSizes_, UnitID, UnitInfo,
 };
 use vst3::Steinberg::{
     FIDString, FUnknown, IBStream, IPlugView, IPluginBaseTrait, IPluginFactoryTrait, TUID,
@@ -38,6 +39,7 @@ const SAMPLE_32: i32 = SymbolicSampleSizes_::kSample32 as i32;
 const EV_NOTE_ON: u16 = Event_::EventTypes_::kNoteOnEvent as u16;
 const EV_NOTE_OFF: u16 = Event_::EventTypes_::kNoteOffEvent as u16;
 const PARAM_HIDDEN: i32 = ParameterInfo_::ParameterFlags_::kIsHidden;
+const PARAM_PROGRAM_CHANGE: i32 = ParameterInfo_::ParameterFlags_::kIsProgramChange;
 const EDITOR_VIEW_NAME: &std::ffi::CStr = c"editor";
 
 enum AudioCmd {
@@ -62,6 +64,8 @@ pub struct Vst3Plugin {
     component: ComPtr<IComponent>,
     processor: ComPtr<IAudioProcessor>,
     controller: ComPtr<IEditController>,
+    conn_comp: Option<ComPtr<IConnectionPoint>>,
+    conn_ctrl: Option<ComPtr<IConnectionPoint>>,
     _host_app: ComWrapper<HostApplication>,
     _comp_handler: ComWrapper<HostComponentHandler>,
     _module: Arc<Vst3Module>,
@@ -74,6 +78,9 @@ pub struct Vst3Plugin {
     cached_norms: Arc<Vec<AtomicU32>>,
     audio_param_queue: Arc<Mutex<Vec<PendingParamChange>>>,
     ui_dirty: Arc<AtomicBool>,
+    resync_params: Arc<AtomicBool>,
+    programs: Vec<String>,
+    program_param_idx: Option<usize>,
     cmd_queue: Arc<Mutex<Vec<AudioCmd>>>,
     stop_flag: Arc<AtomicBool>,
     process_lock: Arc<Mutex<()>>,
@@ -93,6 +100,10 @@ impl Drop for Vst3Plugin {
         }
         unsafe {
             self.processor.setProcessing(0);
+            if let (Some(cp_comp), Some(cp_ctrl)) = (&self.conn_comp, &self.conn_ctrl) {
+                cp_comp.disconnect(cp_ctrl.as_ptr());
+                cp_ctrl.disconnect(cp_comp.as_ptr());
+            }
             self.controller.setComponentHandler(std::ptr::null_mut());
             if !self.single_component {
                 self.controller.terminate();
@@ -210,6 +221,25 @@ impl Vst3Plugin {
             (ctrl, false)
         };
 
+        // Connect component and controller via IConnectionPoint for split-component plugins.
+        let (conn_comp, conn_ctrl) = if !single_component {
+            match (
+                component.cast::<IConnectionPoint>(),
+                controller.cast::<IConnectionPoint>(),
+            ) {
+                (Some(cp_comp), Some(cp_ctrl)) => {
+                    unsafe {
+                        cp_comp.connect(cp_ctrl.as_ptr());
+                        cp_ctrl.connect(cp_comp.as_ptr());
+                    }
+                    (Some(cp_comp), Some(cp_ctrl))
+                }
+                _ => (None, None),
+            }
+        } else {
+            (None, None)
+        };
+
         // Activate audio output and event input buses.
         let n_out = unsafe { component.getBusCount(MEDIA_AUDIO, BUS_OUTPUT) };
         if n_out > 0 {
@@ -230,7 +260,7 @@ impl Vst3Plugin {
             }
         }
 
-        let mut out_arr = SpeakerArr::kStereo;
+        let mut out_arrs = vec![SpeakerArr::kStereo; n_out.max(0) as usize];
         let mut in_arrs = vec![SpeakerArr::kStereo; n_in_audio.max(0) as usize];
         unsafe {
             processor.setBusArrangements(
@@ -240,8 +270,12 @@ impl Vst3Plugin {
                     in_arrs.as_mut_ptr()
                 },
                 n_in_audio.max(0),
-                &mut out_arr,
-                if n_out > 0 { 1 } else { 0 },
+                if out_arrs.is_empty() {
+                    std::ptr::null_mut()
+                } else {
+                    out_arrs.as_mut_ptr()
+                },
+                n_out.max(0),
             );
         }
 
@@ -266,8 +300,9 @@ impl Vst3Plugin {
             processor.setProcessing(1);
         }
 
-        // Discover unit groups.
+        // Discover unit groups and factory program list.
         let mut unit_names: HashMap<UnitID, String> = HashMap::new();
+        let mut programs: Vec<String> = Vec::new();
         if let Some(unit_info) = controller.cast::<IUnitInfo>() {
             let n_units = unsafe { unit_info.getUnitCount() };
             for u_idx in 0..n_units {
@@ -276,6 +311,19 @@ impl Vst3Plugin {
                     let uname = utf16_to_string(&uinfo.name);
                     if !uname.is_empty() && uinfo.id != 0 {
                         unit_names.insert(uinfo.id, uname);
+                    }
+                }
+            }
+            if unsafe { unit_info.getProgramListCount() } > 0 {
+                let mut plist = unsafe { std::mem::zeroed::<ProgramListInfo>() };
+                if unsafe { unit_info.getProgramListInfo(0, &mut plist) } == kResultOk {
+                    for p_i in 0..plist.programCount.max(0) {
+                        let mut pname: String128 = [0; 128];
+                        if unsafe { unit_info.getProgramName(plist.id, p_i, &mut pname) }
+                            == kResultOk
+                        {
+                            programs.push(utf16_to_string(&pname));
+                        }
                     }
                 }
             }
@@ -288,6 +336,7 @@ impl Vst3Plugin {
         let mut param_ids = Vec::new();
         let mut initial_norms = Vec::new();
         let mut len_param_idx = None;
+        let mut program_param_idx = None;
 
         for p_idx in 0..n_params {
             let mut pinfo = unsafe { std::mem::zeroed::<ParameterInfo>() };
@@ -296,6 +345,9 @@ impl Vst3Plugin {
             }
             if (pinfo.flags & PARAM_HIDDEN) != 0 {
                 continue;
+            }
+            if (pinfo.flags & PARAM_PROGRAM_CHANGE) != 0 && program_param_idx.is_none() {
+                program_param_idx = Some(param_specs.len());
             }
             let title = utf16_to_string(&pinfo.shortTitle);
             let name = if title.is_empty() {
@@ -373,11 +425,13 @@ impl Vst3Plugin {
         let cached_norms = Arc::new(initial_norms);
         let audio_param_queue = Arc::new(Mutex::new(Vec::new()));
         let ui_dirty = Arc::new(AtomicBool::new(false));
+        let resync_params = Arc::new(AtomicBool::new(false));
         let comp_handler = ComWrapper::new(HostComponentHandler::new(
             param_ids,
             Arc::clone(&cached_norms),
             Arc::clone(&audio_param_queue),
             Arc::clone(&ui_dirty),
+            Arc::clone(&resync_params),
         ));
         if let Some(handler_ref) = comp_handler.as_com_ref() {
             unsafe {
@@ -420,6 +474,8 @@ impl Vst3Plugin {
             component,
             processor,
             controller,
+            conn_comp,
+            conn_ctrl,
             _host_app: host_app,
             _comp_handler: comp_handler,
             _module: module,
@@ -432,6 +488,9 @@ impl Vst3Plugin {
             cached_norms,
             audio_param_queue,
             ui_dirty,
+            resync_params,
+            programs,
+            program_param_idx,
             cmd_queue,
             stop_flag,
             process_lock,
@@ -461,7 +520,65 @@ impl Vst3Plugin {
     }
 
     pub fn take_ui_dirty(&self) -> bool {
+        if self.resync_params.swap(false, Ordering::Relaxed) {
+            let mut q = self.audio_param_queue.lock().ok();
+            for (i, meta) in self.param_meta.iter().enumerate() {
+                let norm = unsafe { self.controller.getParamNormalized(meta.id) }.clamp(0.0, 1.0);
+                self.cached_norms[i].store((norm as f32).to_bits(), Ordering::Relaxed);
+                if let Some(ref mut queue) = q {
+                    queue.push(PendingParamChange {
+                        id: meta.id,
+                        norm_value: norm,
+                    });
+                }
+            }
+        }
         self.ui_dirty.swap(false, Ordering::Relaxed)
+    }
+
+    pub fn programs(&self) -> &[String] {
+        &self.programs
+    }
+
+    pub fn current_program(&self) -> usize {
+        let Some(idx) = self.program_param_idx else {
+            return 0;
+        };
+        if self.programs.is_empty() {
+            return 0;
+        }
+        let norm = f32::from_bits(self.cached_norms[idx].load(Ordering::Relaxed)) as f64;
+        let max_i = self.programs.len() - 1;
+        ((norm * max_i as f64).round() as usize).min(max_i)
+    }
+
+    pub fn select_program(&self, prog_idx: usize) {
+        let Some(idx) = self.program_param_idx else {
+            return;
+        };
+        if self.programs.is_empty() {
+            return;
+        }
+        let max_i = self.programs.len() - 1;
+        let clamped = prog_idx.min(max_i);
+        let norm = if max_i == 0 {
+            0.0
+        } else {
+            clamped as f64 / max_i as f64
+        };
+        let meta = &self.param_meta[idx];
+        self.cached_norms[idx].store((norm as f32).to_bits(), Ordering::Relaxed);
+        unsafe {
+            self.controller.setParamNormalized(meta.id, norm);
+        }
+        if let Ok(mut q) = self.audio_param_queue.lock() {
+            q.push(PendingParamChange {
+                id: meta.id,
+                norm_value: norm,
+            });
+        }
+        self.resync_params.store(true, Ordering::Relaxed);
+        self.take_ui_dirty();
     }
 
     pub fn plugin_name(&self) -> &str {
@@ -744,6 +861,17 @@ impl Vst3AudioSource {
                 .unwrap()
                 .as_ptr();
 
+            let mut pctx = unsafe { std::mem::zeroed::<ProcessContext>() };
+            pctx.state = ProcessContext_::StatesAndFlags_::kPlaying
+                | ProcessContext_::StatesAndFlags_::kTempoValid
+                | ProcessContext_::StatesAndFlags_::kTimeSigValid;
+            pctx.sampleRate = SAMPLE_RATE as f64;
+            pctx.projectTimeSamples = self.sample_pos as i64;
+            pctx.continousTimeSamples = self.sample_pos as i64;
+            pctx.tempo = 120.0;
+            pctx.timeSigNumerator = 4;
+            pctx.timeSigDenominator = 4;
+
             let mut pdata = ProcessData {
                 processMode: PROCESS_REALTIME,
                 symbolicSampleSize: SAMPLE_32,
@@ -760,7 +888,7 @@ impl Vst3AudioSource {
                 outputParameterChanges: std::ptr::null_mut(),
                 inputEvents: ev_ptr,
                 outputEvents: std::ptr::null_mut(),
-                processContext: std::ptr::null_mut(),
+                processContext: &mut pctx,
             };
 
             unsafe {

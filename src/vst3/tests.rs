@@ -129,3 +129,35 @@ fn wavetable_vst3_loads_and_renders_audio() {
         "expected silence after release, got {tail_peak}"
     );
 }
+
+#[test]
+fn host_application_creates_imessage() {
+    use vst3::Interface;
+    use vst3::Steinberg::Vst::{
+        IAttributeListTrait, IHostApplication, IHostApplicationTrait, IMessage, IMessageTrait,
+    };
+
+    let host = ComWrapper::new(super::host_impl::HostApplication);
+    let host_ref = host.as_com_ref::<IHostApplication>().unwrap();
+    let mut cid: vst3::Steinberg::TUID = bytes_to_tuid(IMessage::IID);
+    let mut iid: vst3::Steinberg::TUID = bytes_to_tuid(IMessage::IID);
+    let mut raw: *mut c_void = std::ptr::null_mut();
+    let res = unsafe { host_ref.createInstance(&mut cid, &mut iid, &mut raw) };
+    assert_eq!(res, vst3::Steinberg::kResultOk);
+    let msg = unsafe { vst3::ComPtr::<IMessage>::from_raw(raw.cast()) }.expect("IMessage");
+    unsafe {
+        msg.setMessageID(c"TestMsg".as_ptr());
+        let id = std::ffi::CStr::from_ptr(msg.getMessageID())
+            .to_str()
+            .unwrap();
+        assert_eq!(id, "TestMsg");
+        let attrs = vst3::ComRef::from_raw(msg.getAttributes()).expect("IAttributeList");
+        assert_eq!(attrs.setInt(c"k".as_ptr(), 42), vst3::Steinberg::kResultOk);
+        let mut out = 0_i64;
+        assert_eq!(
+            attrs.getInt(c"k".as_ptr(), &mut out),
+            vst3::Steinberg::kResultOk
+        );
+        assert_eq!(out, 42);
+    }
+}

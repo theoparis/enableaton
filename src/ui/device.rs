@@ -69,6 +69,11 @@ impl Daw {
             .collect();
         let has_vst = plugin.as_vst3().is_some();
         let gui_open = self.vst_editors.contains_key(&t_idx);
+        let programs: Vec<String> = plugin
+            .as_vst3()
+            .map(|v| v.programs().to_vec())
+            .unwrap_or_default();
+        let cur_program = plugin.as_vst3().map(|v| v.current_program()).unwrap_or(0);
 
         let mut header = window_title(
             "⚙",
@@ -123,6 +128,26 @@ impl Daw {
             .gap(px(6.))
             .p(px(6.))
             .overflow_y_scroll();
+
+        if !programs.is_empty() {
+            let mut preset_row = div().flex().flex_row().flex_wrap().gap(px(3.));
+            for (p_i, pname) in programs.iter().enumerate() {
+                preset_row = preset_row.child(tab_btn(
+                    SharedString::from(format!("preset-{t_idx}-{p_i}")),
+                    pname.clone(),
+                    p_i == cur_program,
+                    cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                        if let Instrument::Plugin(p) = &this.tracks[t_idx].instrument
+                            && let Some(vst) = p.as_vst3()
+                        {
+                            vst.select_program(p_i);
+                        }
+                        cx.notify();
+                    }),
+                ));
+            }
+            body = body.child(section("PRESET").child(preset_row));
+        }
 
         for (group_name, idxs) in groups {
             let mut cells = div().flex().flex_row().flex_wrap().gap(px(4.));
