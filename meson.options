@@ -1,0 +1,2 @@
+option('vst3sdk_path', type: 'string', value: '',
+  description: 'VST3 SDK source tree (default: /usr/src/vst3sdk)')
