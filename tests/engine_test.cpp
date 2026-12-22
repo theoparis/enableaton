@@ -1,5 +1,6 @@
 // Headless checks: plugins load, patterns sequence correctly, songs round-trip.
 #include "audio/engine.h"
+#include "common/wave.h"
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -38,9 +39,110 @@ static std::vector<float> run(audio::Engine& e, int frames, int win) {
     return out;
 }
 
+// Play notes straight into a plugin: {seconds, on, key}. Returns the left channel.
+struct Hit { double at; bool on; int key; };
+static std::vector<float> play(vst::Plugin& p, double secs, std::vector<Hit> hits, std::vector<float>* right = nullptr) {
+    std::vector<float> out;
+    vst::Transport t;
+    float L[256], R[256];
+    for (int f = 0; f < int(secs * 48000); f += 256) {
+        std::vector<vst::NoteEvent> ev;
+        for (auto& h : hits) if (int at = int(h.at * 48000); at >= f && at < f + 256) ev.push_back({at - f, h.on, h.key, .8f, 0, h.key});
+        p.process(L, R, 256, ev, t);
+        out.insert(out.end(), L, L + 256);
+        if (right) right->insert(right->end(), R, R + 256);
+    }
+    return out;
+}
+static float peak(const std::vector<float>& v, double from, double to) {
+    float m = 0;
+    for (size_t i = size_t(from * 48000); i < std::min(v.size(), size_t(to * 48000)); ++i) m = std::isfinite(v[i]) ? std::max(m, std::fabs(v[i])) : INFINITY;
+    return m;
+}
+// Level of one frequency, Hann-windowed.
+static double tone(const std::vector<float>& v, double from, double secs, double hz) {
+    double re = 0, im = 0;
+    size_t a = size_t(from * 48000), n = size_t(secs * 48000);
+    for (size_t i = 0; i < n; ++i) {
+        double w = .5 - .5 * std::cos(6.283185307 * double(i) / double(n)), x = 6.283185307 * hz * double(i) / 48000;
+        re += w * double(v[a + i]) * std::cos(x);
+        im += w * double(v[a + i]) * std::sin(x);
+    }
+    return 4 * std::hypot(re, im) / double(n);
+}
+
+static void waveTests() {
+    auto* c = vst::findByName("Enable Wave");
+    if (!c) return;
+    std::string err;
+    auto fresh = [&] { return vst::Plugin::create(c->uid, 48000, err); };
+    auto ref = fresh();
+    auto& ps = ref->params();
+    CHECK(ps.size() == size_t(wave::kParams));
+    for (size_t i = 0; i < ps.size(); ++i) CHECK(ps[i].id == i); // the panel addresses parameters by index
+    auto set = [](vst::Plugin& p, int id, double v) { p.set(uint32_t(id), p.normal(uint32_t(id), v)); };
+
+    for (auto& pr : wave::presets()) { // audible, bounded, and silent again after release
+        auto p = fresh();
+        for (auto [id, v] : pr.set) {
+            set(*p, id, v);
+            CHECK(std::fabs(p->plain(uint32_t(id), p->get(uint32_t(id))) - double(v)) <= 1e-3 * (1 + std::fabs(double(v))));
+        }
+        auto o = play(*p, 16, {{0, true, 48}, {0, true, 55}, {0, true, 60}, {3, false, 48}, {3, false, 55}, {3, false, 60}});
+        float on = peak(o, 0, 3), off = peak(o, 15.5, 16);
+        if (!(on > .03f && on < 1.6f && off < 1e-3f)) { std::println("FAIL preset {}: playing {:.3f}, released {:.5f}", pr.name, on, off); ++fails; }
+    }
+    for (int table = 0; table < int(std::size(wave::kTables)); ++table)
+        for (int warp = 0; warp < int(std::size(wave::kWarps)); ++warp) {
+            auto p = fresh();
+            for (int o : {int(wave::OscA), int(wave::OscB)}) {
+                set(*p, o + wave::On, 1); set(*p, o + wave::Table, table); set(*p, o + wave::Pos, 70); set(*p, o + wave::Unison, 8);
+                set(*p, o + wave::Warp, warp); set(*p, o + wave::WarpAmt, 100);
+            }
+            for (int key : {0, 60, 127}) {
+                float m = peak(play(*p, .2, {{0, true, key}, {.19, false, key}}), 0, .2);
+                if (!(m < 4 && (key != 60 || m > .02f))) { std::println("FAIL table {} warp {} key {}: {}", wave::kTables[table], wave::kWarps[warp], key, m); ++fails; }
+            }
+        }
+    { // tuning, and aliasing of a high saw
+        auto p = fresh();
+        set(*p, int(wave::OscA) + wave::Pos, 66.667);
+        set(*p, wave::FltOn, 0);
+        auto o = play(*p, 1.5, {{0, true, 93}}); // A6, 1760 Hz
+        double f = tone(o, .5, .5, 1760);
+        CHECK(f > .05);
+        CHECK(std::fabs(tone(o, .5, .5, 3520) / f - .5) < .02); // saw: second harmonic at half level
+        double alias = 0;
+        for (double hz = 200; hz < 15000; hz += 40) if (double d = std::fabs(hz / 1760 - std::round(hz / 1760)); d > .02) alias = std::max(alias, tone(o, .5, .5, hz));
+        std::println("  wave: worst alias below 15 kHz {:.0f} dB", 20 * std::log10(alias / f));
+        CHECK(alias / f < 1e-3);
+    }
+    { // mono falls back to the held note; a matrix route changes the pitch
+        auto p = fresh();
+        set(*p, wave::Mode, 1);
+        auto o = play(*p, 2, {{0, true, 57}, {.4, true, 69}, {.8, false, 69}, {1.4, false, 57}});
+        CHECK(tone(o, .5, .25, 440) > 10 * tone(o, .5, .25, 220));
+        CHECK(tone(o, 1, .3, 220) > 10 * tone(o, 1, .3, 440));
+        CHECK(peak(o, 1.9, 2) < 1e-3f);
+        auto q = fresh();
+        set(*q, int(wave::Mod1) + wave::Source, wave::SrcMacro1);
+        set(*q, int(wave::Mod1) + wave::Dest, 1);
+        set(*q, int(wave::Mod1) + wave::Amount, 50);
+        set(*q, wave::Macro1, 100);
+        o = play(*q, 1, {{0, true, 57}});
+        CHECK(tone(o, .5, .4, 440) > 10 * tone(o, .5, .4, 220));
+    }
+    { // centred sound stays centred
+        auto p = fresh();
+        std::vector<float> r;
+        auto l = play(*p, .5, {{0, true, 60}}, &r);
+        CHECK(std::fabs(peak(l, .1, .5) - peak(r, .1, .5)) < 1e-3f);
+    }
+}
+
 int main() {
     vst::init();
-    for (auto* n : {"Enable Synth", "Enable Drum", "Enable EQ", "Enable Delay", "Enable Reverb", "Enable Limiter"}) {
+    for (auto* n : {"Enable Synth", "Enable Wave", "Enable Drum", "Enable EQ", "Enable Delay", "Enable Reverb", "Enable Limiter"}) {
         auto* c = vst::findByName(n);
         CHECK(c);
         if (!c) { std::println("bundled plugins missing"); return 1; }
@@ -58,6 +160,8 @@ int main() {
         p->loadState(s);
         CHECK(std::fabs(p->get(id) - v) < 1e-6);
     }
+
+    waveTests();
 
     { // four-on-the-floor closed hats: energy at beats, silence between
         Project p = blankProject();

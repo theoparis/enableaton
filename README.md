@@ -29,6 +29,22 @@ A pattern holds notes for every channel. The channel rack and the piano roll edi
 the current one, and playlist clips only refer to it, so one edit changes every clip
 that uses it. "Make unique" on a clip (Alt+right-click) gives it its own copy.
 
+## Enable Wave
+
+A wavetable synth: two oscillators with 12 morphing tables, unison and phase warps
+(sync, bend, squeeze, crush, fold, FM), sub, noise, a filter, two envelopes, two LFOs,
+four macros and an eight-slot modulation matrix. Add it from the browser under
+Generators > Synth.
+
+- Drag up or down in a wavetable display to move through the table.
+- Drag an ENV, LFO or macro tab onto a knob to modulate it, or right-click the knob.
+  The coloured arc shows the reach; set the amount in the matrix.
+- Drag the points in the envelope display, or anywhere in the filter curve.
+- KNOBS in the title bar shows every parameter.
+
+The panel is drawn by the DAW. In other hosts the plugin works with the host's
+generic parameter view.
+
 ## Controls
 
 | | |
@@ -48,7 +64,7 @@ that uses it. "Make unique" on a clip (Alt+right-click) gives it its own copy.
 
 ## Layout
 
-    plugins/     bundled VST3 plugins (synth, drum, EQ, delay, reverb, limiter)
+    plugins/     bundled VST3 plugins (synth, wavetable synth, drum, EQ, delay, reverb, limiter)
     src/core/    song model; JSON via static reflection
     src/audio/   sequencer and mixer engine
     src/vst/     VST3 hosting, native plugin windows

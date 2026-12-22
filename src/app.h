@@ -64,6 +64,9 @@ struct App {
     void pianoRoll(SubWindow& w, Rect r);
     void playlist(SubWindow& w, Rect r);
     void pluginWindow(SubWindow& w, Rect r, const std::string& id);
+    void wavePanel(Rect body, const std::string& id, const std::shared_ptr<vst::Plugin>& plug); // Enable Wave's front panel
+    static bool hasPanel(const vst::Plugin& p); // drawn by us rather than by the plugin
+    void panelSize(SubWindow& w);
     std::vector<MenuItem> patternMenu();
     std::vector<MenuItem> channelMenu(int id);
     std::vector<MenuItem> snapMenu();

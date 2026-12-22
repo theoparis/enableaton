@@ -69,13 +69,17 @@ void App::pluginWindow(SubWindow& w, Rect r, const std::string& id) {
     if (!ref || !ref->inst) { w.open = false; return; }
     auto& plug = *ref->inst;
     if (ui.button({r.r() - 19, r.y + 4, 15, 15}, "x", false, "Close")) w.open = false;
-    bool native = hasNative(*ref), embed = native && x11Window && !knobView.contains(id);
+    bool panel = hasPanel(plug), native = !panel && hasNative(*ref), embed = native && x11Window && !knobView.contains(id);
     float right = r.r() - 24;
-    if (native && !(embed && plug.params().empty())) {
-        const char* label = embed ? "KNOBS" : "EDITOR";
+    if (panel || (native && !(embed && plug.params().empty()))) {
+        bool own = embed || (panel && !knobView.contains(id));
+        const char* label = own ? "KNOBS" : "EDITOR";
         Rect b{right - 62, r.y + 4, 60, 15};
-        if (ui.button(b, "", false, embed ? "Show all parameters as knobs" : "Show the plugin's own interface")) {
-            if (!x11Window) { std::string err; if (!plug.openEditor(err)) ui.say(err); }
+        if (ui.button(b, "", false, own ? "Show all parameters as knobs" : "Show the plugin's own interface")) {
+            if (panel) {
+                if (own) knobView.insert(id);
+                else knobView.erase(id);
+            } else if (!x11Window) { std::string err; if (!plug.openEditor(err)) ui.say(err); }
             else if (embed) { knobView.insert(id); w.maximised = false; knobSize(w, plug.params().size()); }
             else knobView.erase(id);
             return;
@@ -86,6 +90,7 @@ void App::pluginWindow(SubWindow& w, Rect r, const std::string& id) {
     ui.titleText(r.x + 6, r.y + 12, g.fit(Font::Bold, 12, title, right - r.x - 14));
 
     if (!w.open) return;
+    if (panel && !knobView.contains(id)) { wavePanel({r.x, r.y + kTitle, r.w, r.h - kTitle}, id, ref->inst); return; }
     if (embed) { nativeView(w, {r.x, r.y + kTitle, r.w, r.h - kTitle}, plug, id); return; }
 
     Rect body{r.x + 1, r.y + 23, r.w - 2, r.h - 24};

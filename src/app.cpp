@@ -211,7 +211,8 @@ void App::openPlugin(const std::string& id) {
     if (!ui.findWindow(id)) {
         float off = float(ui.wins.size() % 6) * 22;
         SubWindow s{.id = id, .r = {520 + off, 240 + off, 0, 0}};
-        knobSize(s, r->inst->params().size());
+        if (hasPanel(*r->inst)) panelSize(s);
+        else knobSize(s, r->inst->params().size());
         s.draw = [this, id](SubWindow& sw, Rect c) { pluginWindow(sw, c, id); };
         ui.wins.push_back(std::move(s));
     }

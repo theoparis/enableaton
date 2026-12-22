@@ -6,6 +6,7 @@ bundle_targets = []
 
 foreach p : [
   ['EnableSynth', 'synth.cpp'],
+  ['EnableWave', 'wave.cpp'],
   ['EnableDrum', 'drum.cpp'],
   ['EnableEQ', 'eq.cpp'],
   ['EnableDelay', 'delay.cpp'],

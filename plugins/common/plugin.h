@@ -27,12 +27,13 @@ struct ParamDef {
     const char* name;
     const char* unit;
     float min, max, def;
-    enum Curve { Lin, Exp, List } curve = Lin;
+    enum Curve { Lin, Exp, List, Step } curve = Lin; // Step: whole numbers from min to max
     std::span<const char* const> items = {}; // for List
 
     float toPlain(double n) const {
         n = std::clamp(n, 0.0, 1.0);
         if (curve == List) return std::min(float(items.size() - 1), std::floor(float(n) * float(items.size())));
+        if (curve == Step) return min + std::min(max - min, std::floor(float(n) * (max - min + 1)));
         if (curve == Exp) return min * std::pow(max / min, float(n));
         return min + (max - min) * float(n);
     }
@@ -49,7 +50,7 @@ public:
         UString(info.title, 128).fromAscii(d.name);
         UString(info.units, 128).fromAscii(d.unit);
         info.id = id;
-        info.stepCount = d.curve == ParamDef::List ? int32(d.items.size()) - 1 : 0;
+        info.stepCount = d.curve == ParamDef::List ? int32(d.items.size()) - 1 : d.curve == ParamDef::Step ? int32(d.max - d.min) : 0;
         info.defaultNormalizedValue = valueNormalized = d.toNorm(d.def);
         info.flags = ParameterInfo::kCanAutomate | (d.curve == ParamDef::List ? ParameterInfo::kIsList : 0);
     }
@@ -57,6 +58,7 @@ public:
         char b[64];
         float v = def.toPlain(n);
         if (def.curve == ParamDef::List) std::snprintf(b, sizeof b, "%s", def.items[size_t(v)]);
+        else if (def.curve == ParamDef::Step) std::snprintf(b, sizeof b, def.min < 0 ? "%+d" : "%d", int(v));
         else std::snprintf(b, sizeof b, std::fabs(v) >= 100 ? "%.0f" : std::fabs(v) >= 10 ? "%.1f" : "%.2f", v);
         UString(out, 128).fromAscii(b);
     }
