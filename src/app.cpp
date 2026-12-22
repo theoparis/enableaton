@@ -209,14 +209,24 @@ void App::openPlugin(const std::string& id) {
     auto* r = pluginRef(id, title);
     if (!r || !r->inst) { ui.say(r && !r->uid.empty() ? r->name + " is not installed" : "No plugin here"); return; }
     if (!ui.findWindow(id)) {
-        int n = int(std::clamp<size_t>(r->inst->params().size(), 4, 40)), cols = std::clamp((n + 1) / 2, 4, 9);
-        float w = float(cols) * 62 + 34, h = std::min(std::ceil(float(n) / float(cols)) * 66 + 66, 420.f);
         float off = float(ui.wins.size() % 6) * 22;
-        SubWindow s{.id = id, .r = {520 + off, 240 + off, w, h}, .minW = 272, .minH = 130};
+        SubWindow s{.id = id, .r = {520 + off, 240 + off, 0, 0}};
+        knobSize(s, r->inst->params().size());
         s.draw = [this, id](SubWindow& sw, Rect c) { pluginWindow(sw, c, id); };
         ui.wins.push_back(std::move(s));
     }
     ui.raise(id);
+    // Not on X11: nothing to embed into, so a GUI-only plugin opens its own window right away.
+    if (std::string err; !x11Window && r->inst->params().empty() && hasNative(*r) && !r->inst->openEditor(err)) ui.say(err);
+}
+
+void App::knobSize(SubWindow& w, size_t params) {
+    int n = int(std::clamp<size_t>(params, 4, 40)), cols = std::clamp((n + 1) / 2, 4, 9);
+    w.r.w = float(cols) * 62 + 34;
+    w.r.h = std::min(std::ceil(float(n) / float(cols)) * 66 + 66, 420.f);
+    w.minW = 272;
+    w.minH = 130;
+    w.resizable = true;
 }
 
 void App::playNote(int channel, int key, float vel) {
@@ -487,5 +497,6 @@ void App::frame(Input in, Rect screen, double t) {
     ui.windows({left, 85, screen.w - left, screen.h - 85});
     lastHint = ui.hintText;
     ui.end();
+    placeEditors();
     commit();
 }

@@ -102,6 +102,9 @@ int main(int argc, char** argv) {
         } catch (const std::exception& e) { std::println(stderr, "render: {}", e.what()); return 1; }
     }
 
+    // Plugin GUIs on Linux are X11 windows and can only be embedded in another one,
+    // so prefer XWayland. SDL_VIDEODRIVER=wayland overrides this.
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11,wayland");
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1"); // Ctrl+C in the terminal still ends the program
     if (!SDL_Init(SDL_INIT_VIDEO)) { std::println(stderr, "SDL: {}", SDL_GetError()); return 1; }
     SDL_SetAppMetadata("enableaton", "0.1.0", "org.enableaton.daw");
@@ -124,6 +127,7 @@ int main(int argc, char** argv) {
 
         Gfx gfx;
         App app(gfx, spec.freq);
+        app.x11Window = static_cast<unsigned long>(SDL_GetNumberProperty(SDL_GetWindowProperties(w.win), SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0));
         SDL_AudioStream* stream = nullptr;
         if (!file.empty()) app.open(file);
         if (app.p.mix.empty()) { if (empty || !file.empty()) app.newProject(); else app.adopt(demoProject(), ""); }
@@ -163,6 +167,8 @@ int main(int argc, char** argv) {
         float scale = 1;
         std::string shot, title;
         SDL_StartTextInput(w.win);
+        bool vsync = true;
+        Uint64 lastFrame = 0;
         while (!app.quit) {
             int pw, ph, lw, lh;
             SDL_GetWindowSizeInPixels(w.win, &pw, &ph);
@@ -223,6 +229,7 @@ int main(int argc, char** argv) {
                 case SDL_EVENT_MOUSE_MOTION: if (!sc.active) { in.x = e.motion.x * density / scale; in.y = e.motion.y * density / scale; } break;
                 case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: {
                     if (sc.active) break;
+                    if (e.button.down && !(SDL_GetWindowFlags(w.win) & SDL_WINDOW_INPUT_FOCUS)) vst::focusHost();
                     in.x = e.button.x * density / scale; in.y = e.button.y * density / scale;
                     int b = e.button.button == SDL_BUTTON_LEFT ? 0 : e.button.button == SDL_BUTTON_RIGHT ? 1 : e.button.button == SDL_BUTTON_MIDDLE ? 2 : -1;
                     button(b, e.button.down, e.button.clicks);
@@ -231,6 +238,9 @@ int main(int argc, char** argv) {
                     break;
                 }
                 case SDL_EVENT_MOUSE_WHEEL: if (!sc.active) in.wheel += e.wheel.y; break;
+                case SDL_EVENT_WINDOW_MOUSE_LEAVE: // also when entering an embedded plugin
+                    if (!sc.active && !app.ui.busy()) in.x = in.y = ox = -1;
+                    break;
                 case SDL_EVENT_WINDOW_FOCUS_LOST: if (!sc.active) for (bool& d : in.down) d = false; break;
                 case SDL_EVENT_TEXT_INPUT: if (!(mods() & (kCtrl | kAlt))) app.ui.typed(e.text.text); break;
                 case SDL_EVENT_DROP_FILE: if (std::string f = e.drop.data; f.ends_with(".eton")) app.guard("Open", [&app, f] { app.open(f); }); break;
@@ -256,8 +266,18 @@ int main(int argc, char** argv) {
             app.frame(in, {0, 0, float(pw) / scale, float(ph) / scale}, double(SDL_GetTicks()) / 1000);
             gfx.end();
             if (!shot.empty()) { screenshot(gfx, shot); shot.clear(); }
+            // A plugin's child window over ours can make a vsynced swap block for
+            // up to a second on XWayland, so pace frames by the clock meanwhile.
+            if (bool v = !vst::editorEmbedded(); v != vsync) SDL_GL_SetSwapInterval((vsync = v) ? 1 : 0);
             SDL_GL_SwapWindow(w.win);
             vst::pumpEditors();
+            Uint64 now = SDL_GetTicksNS();
+            if (!vsync) {
+                auto* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(w.win));
+                Uint64 due = lastFrame + Uint64(1e9 / (mode && mode->refresh_rate >= 30 ? mode->refresh_rate : 60.f));
+                if (now < due) { SDL_DelayPrecise(due - now); now = due; }
+            }
+            lastFrame = now;
             std::string t = std::format("{}{} - enableaton", app.p.title, app.unsaved() ? " *" : "");
             if (t != title) SDL_SetWindowTitle(w.win, (title = t).c_str());
             if (SDL_GetWindowFlags(w.win) & SDL_WINDOW_MINIMIZED) SDL_Delay(30);

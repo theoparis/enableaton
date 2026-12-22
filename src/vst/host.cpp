@@ -344,17 +344,20 @@ bool Plugin::hasEditor() const {
     return v && v->isPlatformTypeSupported(kPlatformTypeX11EmbedWindowID) == kResultTrue;
 }
 
-bool Plugin::openEditor(std::string& err) {
+bool Plugin::openEditor(std::string& err, unsigned long parent) {
     if (d->editor && d->editor->alive()) { d->editor->raise(); return true; }
     d->editor.reset();
     if (!d->ctl) { err = "plugin has no controller"; return false; }
     auto view = owned(d->ctl->createView(ViewType::kEditor));
     if (!view) { err = desc_.name + " has no native editor"; return false; }
-    d->editor = EditorWindow::open(view, desc_.name, err);
+    d->editor = EditorWindow::open(view, desc_.name, parent, err);
     return bool(d->editor);
 }
 void Plugin::closeEditor() { d->editor.reset(); }
 
+EditorWindow* Plugin::editor() const { return d->editor && d->editor->alive() ? d->editor.get() : nullptr; }
+bool editorEmbedded() { return EditorWindow::embedded(); }
+void focusHost() { EditorWindow::focusHost(); }
 void pumpEditors() { EditorWindow::pump(); }
 
 } // namespace vst

@@ -1,7 +1,67 @@
 #include "app.h"
+#include "vst/editor_x11.h"
 
-// Generic editor: every parameter as a knob, so any VST3 is usable inside the
-// DAW. Plugins with their own GUI can also open it in a native window.
+namespace { constexpr float kEdge = 10, kTitle = 23; } // sub-window frame around a native view
+
+bool App::hasNative(const PluginRef& r) {
+    static std::map<std::string, bool> known; // probing creates a view, so remember the answer
+    auto it = known.find(r.uid);
+    if (it == known.end()) it = known.emplace(r.uid, r.inst && r.inst->hasEditor()).first;
+    return it->second;
+}
+
+// The plugin's own GUI, living inside the sub-window.
+void App::nativeView(SubWindow& w, Rect body, vst::Plugin& plug, const std::string& id) {
+    bool opened = !plug.editor();
+    if (opened) {
+        std::string err;
+        if (!plug.openEditor(err, x11Window)) { ui.say(err); knobView.insert(id); return; }
+    }
+    auto& ed = *plug.editor();
+    float k = g.scale;
+    w.resizable = ed.resizable();
+    if (!w.resizable) w.maximised = false;
+    w.minW = 180;
+    w.minH = 60;
+    bool snap = ed.resized();
+    if (!snap && w.resizable) {
+        ed.request(int(std::lround((w.r.w - kEdge) * k)), int(std::lround((w.r.h - kEdge - kTitle) * k)));
+        snap = ed.resized();
+    }
+    int vw, vh;
+    ed.size(vw, vh);
+    if (snap || !w.resizable) { w.r.w = float(vw) / k + kEdge; w.r.h = float(vh) / k + kEdge + kTitle; }
+    if (opened) { // keep a large GUI on screen
+        w.r.x = std::max(ui.winArea.x, std::min(w.r.x, ui.winArea.r() - w.r.w));
+        w.r.y = std::max(ui.winArea.y, std::min(w.r.y, ui.winArea.b() - w.r.h));
+    }
+    g.rect(body, {0x1c2429});
+    if (auto* r = [&] { std::string t; return pluginRef(id, t); }()) placements.push_back({id, r->inst, body});
+}
+
+// Native views sit above our GL surface, so cut out whatever should cover them.
+void App::placeEditors() {
+    float k = g.scale;
+    auto px = [&](Rect r) {
+        int x = int(std::floor(r.x * k)), y = int(std::floor(r.y * k));
+        return vst::PxRect{x, y, int(std::ceil(r.r() * k)) - x, int(std::ceil(r.b() * k)) - y};
+    };
+    auto list = std::move(placements);
+    placements.clear();
+    for (auto& pl : list) {
+        auto* ed = pl.plug->editor();
+        auto it = std::ranges::find(ui.wins, pl.id, &SubWindow::id);
+        if (!ed || it == ui.wins.end() || !it->open) continue;
+        std::vector<vst::PxRect> holes;
+        auto cover = [&](Rect r) { if (Rect c = r.cut(pl.body); c.w > 0 && c.h > 0) holes.push_back(px(c)); };
+        for (auto up = it + 1; up != ui.wins.end(); ++up) if (up->open) cover(up->maximised ? ui.winArea : up->r);
+        cover(ui.modal);
+        if (ed->place(int(std::lround(pl.body.x * k)), int(std::lround(pl.body.y * k)), px(pl.body.cut(ui.winArea)), holes)) { ui.closeMenu(); ui.raise(pl.id); }
+    }
+}
+
+// A plugin's own GUI when it has one, otherwise every parameter as a knob, so
+// any VST3 is usable inside the DAW.
 void App::pluginWindow(SubWindow& w, Rect r, const std::string& id) {
     using namespace skin;
     std::string title;
@@ -9,17 +69,24 @@ void App::pluginWindow(SubWindow& w, Rect r, const std::string& id) {
     if (!ref || !ref->inst) { w.open = false; return; }
     auto& plug = *ref->inst;
     if (ui.button({r.r() - 19, r.y + 4, 15, 15}, "x", false, "Close")) w.open = false;
-    static std::map<std::string, bool> native; // probing creates a view, so remember the answer
-    auto it = native.find(ref->uid);
-    if (it == native.end()) it = native.emplace(ref->uid, plug.hasEditor()).first;
+    bool native = hasNative(*ref), embed = native && x11Window && !knobView.contains(id);
     float right = r.r() - 24;
-    if (it->second) {
+    if (native && !(embed && plug.params().empty())) {
+        const char* label = embed ? "KNOBS" : "EDITOR";
         Rect b{right - 62, r.y + 4, 60, 15};
-        if (ui.button(b, "", false, "Open the plugin's own interface")) { std::string err; if (!plug.openEditor(err)) ui.say(err); }
-        g.tech(b.cx() - Gfx::techW(7, "EDITOR") / 2 + 1, b.cy(), 7, "EDITOR", {0xe8eeee}, 1.2f);
+        if (ui.button(b, "", false, embed ? "Show all parameters as knobs" : "Show the plugin's own interface")) {
+            if (!x11Window) { std::string err; if (!plug.openEditor(err)) ui.say(err); }
+            else if (embed) { knobView.insert(id); w.maximised = false; knobSize(w, plug.params().size()); }
+            else knobView.erase(id);
+            return;
+        }
+        g.tech(b.cx() - Gfx::techW(7, label) / 2 + 1, b.cy(), 7, label, {0xe8eeee}, 1.2f);
         right = b.x;
     }
     ui.titleText(r.x + 6, r.y + 12, g.fit(Font::Bold, 12, title, right - r.x - 14));
+
+    if (!w.open) return;
+    if (embed) { nativeView(w, {r.x, r.y + kTitle, r.w, r.h - kTitle}, plug, id); return; }
 
     Rect body{r.x + 1, r.y + 23, r.w - 2, r.h - 24};
     g.rect(body, line);

@@ -91,7 +91,7 @@ void App::toolbar(Rect r) {
     top("HELP", [this] { return std::vector<MenuItem>{
         {"Space: play / stop    Tab: pattern / song", {}}, {"F4: next empty pattern    [ ]: previous / next", {}},
         {"Z-M, Q-P: play the selected channel", {}}, {"Left draws, right erases in every editor", {}},
-        {"Shift+drag clones, Ctrl+drag selects", {}}, {"Wheel scrolls, Ctrl+wheel zooms", {}}, {"Double-click a control: reset", {}}, {"Ctrl +/-: interface zoom", {}}}; });
+        {"Shift+drag clones, Ctrl+drag selects", {}}, {"Wheel scrolls, Ctrl+wheel zooms", {}}, {"Piano roll: Alt+wheel zooms vertically", {}}, {"Double-click a control: reset", {}}, {"Ctrl +/-: interface zoom", {}}}; });
 
     Rect hb{16, 61, 289, 20};
     ui.inset(hb, field);

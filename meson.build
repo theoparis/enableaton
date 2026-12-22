@@ -1,5 +1,7 @@
 project('enableaton', 'cpp',
   version: '0.1.0',
+  license: 'GPL-3.0-only',
+  license_files: 'LICENSE',
   meson_version: '>=1.4.0',
   default_options: ['cpp_std=c++26', 'buildtype=debugoptimized', 'warning_level=2', 'b_ndebug=if-release'])
 
@@ -17,7 +19,7 @@ sdl = dependency('sdl3', version: '>=3.2')
 gles = dependency('glesv2')
 freetype = dependency('freetype2')
 fontconfig = dependency('fontconfig')
-x11 = dependency('x11')
+x11 = [dependency('x11'), dependency('xext')]
 threads = dependency('threads')
 dl = cpp.find_library('dl', required: false)
 

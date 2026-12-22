@@ -20,6 +20,8 @@ struct NoteEvent { int offset; bool on; int key; float vel; float cents; int id;
 
 struct Transport { double tempo = 120, ppq = 0, barPpq = 0; int64_t samples = 0; bool playing = false; };
 
+struct PxRect { int x, y, w, h; bool operator==(const PxRect&) const = default; }; // device pixels
+
 struct Param { uint32_t id; std::string name, units; int steps; double def; };
 
 inline constexpr int kMaxBlock = 512;
@@ -29,6 +31,8 @@ void shutdown();
 const std::vector<ClassDesc>& scan();          // cached after the first call
 const ClassDesc* find(const std::string& uid);
 const ClassDesc* findByName(const std::string& name);
+
+class EditorWindow;
 
 class Plugin {
 public:
@@ -48,7 +52,9 @@ public:
     std::string display(uint32_t id) const;
     std::string saveState() const;
     void loadState(const std::string& base64);
-    bool openEditor(std::string& err);         // native GUI in its own X11 window
+    // Native GUI: inside X11 window `parent`, or in its own window when parent is 0.
+    bool openEditor(std::string& err, unsigned long parent = 0);
+    EditorWindow* editor() const;        // nullptr unless open
     void closeEditor();
     bool hasEditor() const;
 
@@ -67,5 +73,7 @@ private:
 };
 
 void pumpEditors(); // run native editors' event handlers and timers
+bool editorEmbedded(); // a plugin GUI is open inside our window
+void focusHost();   // take keyboard focus back from an embedded editor
 
 } // namespace vst

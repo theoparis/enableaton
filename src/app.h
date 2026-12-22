@@ -71,6 +71,11 @@ struct App {
     void rename(const std::string& what, const std::string& now, std::function<void(std::string)> set);
     void editNotes(int key); // delete/copy/paste in the focused editor
     void clipLane(Rect r, const Pattern& pat, int offset, int len, Color c); // note preview
+    void nativeView(SubWindow& w, Rect body, vst::Plugin& plug, const std::string& id);
+    bool hasNative(const PluginRef& r);      // plugin ships its own GUI
+    void placeEditors();                     // after all windows are drawn
+    static void knobSize(SubWindow& w, size_t params);
+    unsigned long x11Window = 0;             // host window for embedded editors, 0 if not on X11
     PluginRef* pluginRef(const std::string& windowId, std::string& title);
 
     Gfx& g;
@@ -88,7 +93,7 @@ struct App {
     double now = 0;
     std::string lastHint; // hint left by the windows drawn after the toolbar
 
-    struct View { float x = 0, y = 0, ppt = .4f; Tool tool = Tool::Draw; };
+    struct View { float x = 0, y = 0, ppt = .4f, keyH = 16; Tool tool = Tool::Draw; };
     View roll, list;
     int rollSeen = -1; // pattern/channel the piano roll last centred on
     int noteLen = kStep;
@@ -122,6 +127,8 @@ private:
     float marqueeX = 0, marqueeY = 0;
     bool stepPaint = true;
     float mixScroll = 0, browserScroll = 0;
-    std::set<std::string> collapsed;
+    std::set<std::string> collapsed, knobView; // knobView: plugin windows switched to generic knobs
+    struct Placement { std::string id; std::shared_ptr<vst::Plugin> plug; Rect body; };
+    std::vector<Placement> placements;
     int octave = 5;
 };

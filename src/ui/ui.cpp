@@ -176,6 +176,7 @@ void Ui::drawMenu() {
     float vis = std::min(h, screen.h - 8);
     float x = std::clamp(menuX, 2.f, std::max(2.f, screen.w - w - 4)), y = std::clamp(menuY, 2.f, std::max(2.f, screen.h - vis - 4));
     Rect r{x, y, w, vis};
+    modal = r;
     g.round({x + 3, y + 4, w, vis}, 4, Color(0x000000, .45f));
     g.rect(r, skin::line);
     g.vgrad(r.in(1), {0x59656b}, {0x465157});
@@ -205,6 +206,7 @@ void Ui::drawMenu() {
 void Ui::drawPrompt() {
     g.rect(screen, Color(0x000000, .4f));
     Rect r{std::round(screen.cx() - 170), std::round(screen.cy() - 50), 340, 92};
+    modal = r;
     g.rect(r, skin::line);
     g.vgrad(r.in(1), {0x656e73}, {0x5b6469});
     g.bevel(r.in(1), {0x8a8f93}, {0x3d4246});
@@ -220,6 +222,7 @@ void Ui::drawPrompt() {
 }
 
 void Ui::end() {
+    modal = {};
     blocked = false;
     if (menuOpen()) drawMenu();
     if (typing()) drawPrompt();

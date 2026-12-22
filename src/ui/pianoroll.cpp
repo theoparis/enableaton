@@ -1,7 +1,6 @@
 #include "app.h"
 
 namespace {
-constexpr float KH = 16; // key height
 constexpr const char* kNames[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
 bool isBlack(int k) { int n = k % 12; return n == 1 || n == 3 || n == 6 || n == 8 || n == 10; }
 std::string keyName(int k) { return std::format("{}{}", kNames[k % 12], k / 12); }
@@ -46,6 +45,7 @@ void App::pianoRoll(SubWindow& w, Rect r) {
     using namespace skin;
     auto* pat = p.pattern(p.curPattern);
     auto* ch = p.channel(p.curChannel);
+    float& KH = roll.keyH; // key height, the vertical zoom
 
     // --- title bar ---
     if (ui.button({r.x + 1, r.y + 4, 17, 17}, "menu", false, "Piano roll menu")) {
@@ -127,12 +127,21 @@ void App::pianoRoll(SubWindow& w, Rect r) {
         roll.ppt = std::clamp(roll.ppt * k, .05f, 6.f);
         roll.x = std::max(0.f, t * roll.ppt - at);
     };
+    auto zoomKeys = [&](float k) { // around the key under the mouse
+        float at = ui.in.y - grid.y, key = (roll.y + at) / KH;
+        KH = std::clamp(std::round(KH * k + (k > 1 ? .5f : -.5f)), 5.f, 48.f);
+        roll.y = key * KH - at;
+    };
     if ((ui.over(grid) || ui.over(lane) || ui.over(ruler)) && ui.in.wheel != 0) {
-        if (ui.in.ctrl()) zoom(ui.in.wheel > 0 ? 1.2f : 1 / 1.2f, ui.in.x - grid.x);
+        if (ui.in.alt() && ui.over(grid)) zoomKeys(ui.in.wheel > 0 ? 1.15f : 1 / 1.15f);
+        else if (ui.in.ctrl()) zoom(ui.in.wheel > 0 ? 1.2f : 1 / 1.2f, ui.in.x - grid.x);
         else if (ui.in.shift() || !ui.over(grid)) roll.x -= ui.in.wheel * 60;
         else roll.y -= ui.in.wheel * KH * 2;
     }
-    if (ui.over(keys)) roll.y -= ui.in.wheel * KH * 2;
+    if (ui.over(keys) && ui.in.wheel != 0) {
+        if (ui.in.ctrl() || ui.in.alt()) zoomKeys(ui.in.wheel > 0 ? 1.15f : 1 / 1.15f);
+        else roll.y -= ui.in.wheel * KH * 2;
+    }
     if (ui.drag(uid("rollpan"), grid, 2)) { roll.x -= ui.in.dx; roll.y -= ui.in.dy; }
     int64_t play = patternPos();
     if (eng.playing && opt.autoscroll && play >= 0 && !ui.in.down[0]) {
@@ -185,7 +194,7 @@ void App::pianoRoll(SubWindow& w, Rect r) {
     if (pat && opt.ghosts)
         for (auto& l : pat->lanes) {
             if (l.channel == p.curChannel) continue;
-            for (auto& n : l.notes) g.round({X(float(n.start)), Y(n.key) + 2, std::max(3.f, float(n.len) * roll.ppt - 1), KH - 4}, 2, Color(0x101c25, .85f));
+            for (auto& n : l.notes) g.round({X(float(n.start)), Y(n.key) + KH * .12f, std::max(3.f, float(n.len) * roll.ppt - 1), KH * .75f}, 2, Color(0x101c25, .85f));
         }
 
     // --- notes ---
@@ -201,7 +210,7 @@ void App::pianoRoll(SubWindow& w, Rect r) {
             g.round(b, 3, {0x14251b});
             g.round(b.in(1), 2.5f, light(c, .35f));
             g.round({b.x + 1.5f, b.y + 2, b.w - 3, b.h - 3.5f}, 2, light(c, .08f), dark(c, .06f));
-            if (opt.labels && b.w > 20) { g.push(b); g.text(Font::Sans, 9.5f, b.x + 4, b.cy(), keyName(n.key), {0x3f7a52}); g.pop(); }
+            if (opt.labels && b.w > 20 && KH >= 11) { g.push(b); g.text(Font::Sans, 9.5f, b.x + 4, b.cy(), keyName(n.key), {0x3f7a52}); g.pop(); }
         }
 
         // --- editing ---
@@ -350,14 +359,16 @@ void App::pianoRoll(SubWindow& w, Rect r) {
         else if (k % 12 == 0) g.hgrad(b, {0x9b9ea6}, {0xc4c7cf});
         else g.hgrad(b, {0xb9bcc5}, {0xeeeff4});
         if (!blk) g.rect({b.x, b.b() - 1, b.w, 1}, Color(0x6d717a, .45f));
-        std::string nm = keyName(k);
+        // Zoomed out, only the octaves are labelled.
+        std::string nm = KH >= 11 || k % 12 == 0 ? keyName(k) : "";
+        float fs = std::clamp(KH * .72f, 8.f, 11.5f);
         Font f = k % 12 == 0 ? Font::Bold : Font::Sans;
-        g.text(f, 11.5f, b.r() - 4 - g.width(f, 11.5f, nm), b.cy(), nm, blk ? Color(0xc9ccd4) : Color(0x33363d));
+        g.text(f, fs, b.r() - 4 - g.width(f, fs, nm), b.cy(), nm, blk ? Color(0xc9ccd4) : Color(0x33363d));
         g.rect({b.r(), b.y, 7, KH}, {0x0d1114});
-        g.rect({b.r() + 2, b.y + 2, 3, KH - 5}, {0x49525a});
+        g.rect({b.r() + 2, b.y + 2, 3, std::max(1.f, KH - 5)}, {0x49525a});
     }
     g.pop();
-    ui.hint(keys, "Click to play");
+    ui.hint(keys, "Click to play, Ctrl+wheel to zoom vertically");
     if (ch && ui.drag(uid("rollkeys"), keys)) if (int k = K(ui.in.y); k != heldKey) playNote(ch->id, k, std::clamp((ui.in.x - keys.x) / KW, .2f, 1.f));
 
     // Divider and the control label

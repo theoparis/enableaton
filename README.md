@@ -19,6 +19,10 @@ and the VST3 SDK sources (Arch: `pacman -S vst3sdk`; elsewhere pass
 Plugins are searched in `$ENABLEATON_VST3_PATH`, `~/.vst3`, `/usr/lib/vst3`,
 `/usr/local/lib/vst3` and `vst3/` next to the binary.
 
+Plugin interfaces open inside the DAW. On Linux those are X11 windows, so the DAW
+runs through XWayland on Wayland desktops. With `SDL_VIDEODRIVER=wayland` it runs
+natively and plugin interfaces open in separate windows instead.
+
 ## Patterns
 
 A pattern holds notes for every channel. The channel rack and the piano roll edit
@@ -37,6 +41,7 @@ that uses it. "Make unique" on a clip (Alt+right-click) gives it its own copy.
 | Shift+drag, Ctrl+drag, Alt+drag | clone, box select, ignore snap |
 | Ctrl+A C X V B, Del | selection in the focused editor |
 | Wheel, Shift+wheel, Ctrl+wheel | scroll, scroll sideways, zoom |
+| Alt+wheel (piano roll) | zoom vertically; Ctrl+wheel over the keyboard does too |
 | Double-click a control | reset it; double-click a title bar to maximise |
 | Ctrl + / - / 0 | interface zoom |
 | Ctrl+S O N R Z Y | save, open, new, export WAV, undo, redo |
@@ -49,3 +54,7 @@ that uses it. "Make unique" on a clip (Alt+right-click) gives it its own copy.
     src/vst/     VST3 hosting, native plugin windows
     src/gfx/     GLES2 renderer (no bitmap assets)
     src/ui/      toolkit and panels
+
+## License
+
+GPL-3.0-only, see `LICENSE`.

@@ -78,6 +78,8 @@ public:
     void menu(float x, float y, std::vector<MenuItem> items);
     void prompt(std::string title, std::string value, std::function<void(std::string)> done);
     bool typing() const { return promptDone != nullptr; }
+    void closeMenu() { menuItems.clear(); }
+    Rect modal{}; // area covered by an open menu or prompt
     bool menuOpen() const { return !menuItems.empty(); }
     void typed(std::string_view s);
     void key(int sdlKey); // enter/escape/backspace while modal
