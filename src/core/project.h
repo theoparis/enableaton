@@ -28,13 +28,13 @@ struct PluginRef {
     std::string uid;   // VST3 class id, empty = none
     std::string name;
     std::string state; // base64, refreshed when saving
-    [[=json::skip]] std::shared_ptr<vst::Plugin> inst;
+    std::shared_ptr<vst::Plugin> inst;
 };
 
 struct Note {
     int start = 0, len = kStep, key = 60;
     float vel = .8f;
-    [[=json::skip]] bool sel = false;
+    bool sel = false;
 };
 
 struct Lane { int channel = 0; std::vector<Note> notes; };
@@ -81,7 +81,7 @@ struct Clip {
     int pattern = 0, track = 0;
     int start = 0, len = kBar, offset = 0;
     bool mute = false;
-    [[=json::skip]] bool sel = false;
+    bool sel = false;
 };
 
 struct Marker { int tick = 0; std::string name; };
@@ -138,6 +138,98 @@ struct Project {
     void save(const std::string& path);
     static Project load(const std::string& path); // throws; plugins not yet instantiated
 };
+
+namespace json {
+template <> struct Fields<PluginRef> {
+    static constexpr auto get() {
+        return std::tuple{
+            field("uid", &PluginRef::uid), field("name", &PluginRef::name), field("state", &PluginRef::state),
+        };
+    }
+};
+template <> struct Fields<Note> {
+    static constexpr auto get() {
+        return std::tuple{
+            field("start", &Note::start), field("len", &Note::len),
+            field("key", &Note::key), field("vel", &Note::vel),
+        };
+    }
+};
+template <> struct Fields<Lane> {
+    static constexpr auto get() {
+        return std::tuple{field("channel", &Lane::channel), field("notes", &Lane::notes)};
+    }
+};
+template <> struct Fields<Pattern> {
+    static constexpr auto get() {
+        return std::tuple{
+            field("id", &Pattern::id), field("name", &Pattern::name),
+            field("steps", &Pattern::steps), field("lanes", &Pattern::lanes),
+        };
+    }
+};
+template <> struct Fields<Channel> {
+    static constexpr auto get() {
+        return std::tuple{
+            field("id", &Channel::id), field("name", &Channel::name), field("color", &Channel::color),
+            field("icon", &Channel::icon), field("plugin", &Channel::plugin), field("vol", &Channel::vol),
+            field("pan", &Channel::pan), field("mute", &Channel::mute), field("mixer", &Channel::mixer),
+            field("root", &Channel::root),
+        };
+    }
+};
+template <> struct Fields<Track> {
+    static constexpr auto get() {
+        return std::tuple{
+            field("name", &Track::name), field("color", &Track::color),
+            field("icon", &Track::icon), field("mute", &Track::mute),
+        };
+    }
+};
+template <> struct Fields<Clip> {
+    static constexpr auto get() {
+        return std::tuple{
+            field("pattern", &Clip::pattern), field("track", &Clip::track), field("start", &Clip::start),
+            field("len", &Clip::len), field("offset", &Clip::offset), field("mute", &Clip::mute),
+        };
+    }
+};
+template <> struct Fields<Marker> {
+    static constexpr auto get() {
+        return std::tuple{field("tick", &Marker::tick), field("name", &Marker::name)};
+    }
+};
+template <> struct Fields<Slot> {
+    static constexpr auto get() {
+        return std::tuple{
+            field("plugin", &Slot::plugin), field("on", &Slot::on), field("mix", &Slot::mix),
+        };
+    }
+};
+template <> struct Fields<MixTrack> {
+    static constexpr auto get() {
+        return std::tuple{
+            field("name", &MixTrack::name), field("vol", &MixTrack::vol), field("pan", &MixTrack::pan),
+            field("sep", &MixTrack::sep), field("mute", &MixTrack::mute), field("invert", &MixTrack::invert),
+            field("swap", &MixTrack::swap), field("fx", &MixTrack::fx), field("arm", &MixTrack::arm),
+            field("slots", &MixTrack::slots), field("sends", &MixTrack::sends), field("route", &MixTrack::route),
+        };
+    }
+};
+template <> struct Fields<Project> {
+    static constexpr auto get() {
+        return std::tuple{
+            field("title", &Project::title), field("tempo", &Project::tempo), field("swing", &Project::swing),
+            field("masterVol", &Project::masterVol), field("masterPitch", &Project::masterPitch),
+            field("nextId", &Project::nextId), field("curPattern", &Project::curPattern),
+            field("curChannel", &Project::curChannel), field("curMix", &Project::curMix),
+            field("patterns", &Project::patterns), field("channels", &Project::channels),
+            field("tracks", &Project::tracks), field("clips", &Project::clips),
+            field("markers", &Project::markers), field("mix", &Project::mix),
+        };
+    }
+};
+} // namespace json
 
 // Sound-free skeleton: mixer tracks, playlist tracks and one empty pattern.
 Project blankProject();

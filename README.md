@@ -7,9 +7,10 @@ bundled ones and the metronome.
 
 ## Build
 
-Needs GCC 16+ (C++26 reflection), Meson, SDL3, GLESv2, FreeType, fontconfig, X11
-and the VST3 SDK sources (Arch: `pacman -S vst3sdk`; elsewhere pass
-`-Dvst3sdk_path=/path/to/sdk`). Linux only for now.
+Needs a C++26 compiler, Meson, SDL3, GLESv2, FreeType, fontconfig, X11 and the
+VST3 SDK sources (Arch: `pacman -S vst3sdk`; elsewhere pass
+`-Dvst3sdk_path=/path/to/sdk`). Serialization uses explicit field tables, not
+compiler reflection extensions. Linux only for now.
 
     meson setup build
     ninja -C build
@@ -65,7 +66,7 @@ generic parameter view.
 ## Layout
 
     plugins/     bundled VST3 plugins (synth, wavetable synth, drum, EQ, delay, reverb, limiter)
-    src/core/    song model; JSON via static reflection
+    src/core/    song model; JSON via explicit field tables
     src/audio/   sequencer and mixer engine
     src/vst/     VST3 hosting, native plugin windows
     src/gfx/     GLES2 renderer (no bitmap assets)

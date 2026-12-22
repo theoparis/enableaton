@@ -3,10 +3,9 @@ inc = include_directories('.', '../plugins') # plugins/common/wave.h is shared w
 core = static_library('core',
   'core/project.cpp', 'core/demo.cpp', 'audio/engine.cpp', 'vst/host.cpp', 'vst/editor_x11.cpp',
   include_directories: inc,
-  cpp_args: ['-freflection'],
   dependencies: [sdk_host_dep, x11, threads])
 core_dep = declare_dependency(link_with: core, include_directories: inc,
-  compile_args: ['-freflection'], dependencies: [sdk_host_dep, x11, threads])
+  dependencies: [sdk_host_dep, x11, threads])
 
 executable('enableaton',
   'main.cpp', 'app.cpp', 'gfx/gfx.cpp', 'ui/ui.cpp', 'ui/toolbar.cpp', 'ui/browser.cpp',

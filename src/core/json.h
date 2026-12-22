@@ -1,31 +1,34 @@
-// JSON (de)serialisation generated from C++26 static reflection.
-// Any aggregate works; mark members that must not be saved with [[=json::skip]].
+// JSON (de)serialisation through explicit, compile-time field tables.
+// Specialise Fields<T> for each saved type; omitted members are not persisted.
 #pragma once
 #include <charconv>
 #include <cmath>
 #include <concepts>
 #include <cstdint>
 #include <format>
-#include <meta>
+#include <iterator>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <type_traits>
 #include <vector>
 
 namespace json {
-struct Skip { bool operator==(const Skip&) const = default; };
-inline constexpr Skip skip{};
+template <class T, class M> struct Field {
+    std::string_view name;
+    M T::*member;
+};
+
+template <class T, class M> constexpr Field<T, M> field(std::string_view name, M T::*member) {
+    return {name, member};
+}
+
+template <class T> struct Fields;
+template <class T> constexpr auto fields() { return Fields<T>::get(); }
 
 template <class T> concept Seq = requires(T& v) { v.begin(); v.emplace_back(); };
-
-consteval bool saved(std::meta::info m) { return std::meta::annotations_of_with_type(m, ^^Skip).empty(); }
-
-template <class T> consteval auto members() {
-    std::vector<std::meta::info> out;
-    for (auto m : std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::current()))
-        if (saved(m)) out.push_back(m);
-    return std::define_static_array(out);
-}
 
 inline void quote(std::string& o, std::string_view s) {
     o += '"';
@@ -38,7 +41,19 @@ inline void quote(std::string& o, std::string_view s) {
     o += '"';
 }
 
-template <class T> void write(std::string& o, const T& v, int depth = 0) {
+template <class T> void write(std::string& o, const T& v, int depth = 0);
+
+template <class T, class M>
+void writeField(std::string& o, const T& v, Field<T, M> f, bool& first, int depth) {
+    if (!first) o += ',';
+    first = false;
+    if (depth == 0) o += '\n';
+    quote(o, f.name);
+    o += ':';
+    write(o, v.*(f.member), depth + 1);
+}
+
+template <class T> void write(std::string& o, const T& v, int depth) {
     if constexpr (std::same_as<T, bool>) o += v ? "true" : "false";
     else if constexpr (std::is_arithmetic_v<T>) std::format_to(std::back_inserter(o), "{}", v);
     else if constexpr (std::same_as<T, std::string>) quote(o, v);
@@ -55,14 +70,7 @@ template <class T> void write(std::string& o, const T& v, int depth = 0) {
     } else {
         o += '{';
         bool first = true;
-        template for (constexpr auto m : members<T>()) {
-            if (!first) o += ',';
-            first = false;
-            if (depth == 0) o += '\n';
-            quote(o, std::meta::identifier_of(m));
-            o += ':';
-            write(o, v.[:m:], depth + 1);
-        }
+        std::apply([&](auto... f) { (writeField(o, v, f, first, depth), ...); }, fields<T>());
         o += '}';
     }
 }
@@ -99,10 +107,9 @@ public:
                 ws();
                 std::string key = str();
                 need(':');
-                bool hit = false;
-                template for (constexpr auto m : members<T>()) {
-                    if (!hit && key == std::meta::identifier_of(m)) { read(v.[:m:]); hit = true; }
-                }
+                bool hit = std::apply([&](auto... f) {
+                    return (readField(v, key, f) || ...);
+                }, fields<T>());
                 if (!hit) ignore(0); // written by a newer version
             } while (peek(','));
             need('}');
@@ -110,6 +117,11 @@ public:
     }
 
 private:
+    template <class T, class M> bool readField(T& v, std::string_view key, Field<T, M> f) {
+        if (key != f.name) return false;
+        read(v.*(f.member));
+        return true;
+    }
     [[noreturn]] void fail(const char* what) { throw std::runtime_error(std::format("expected {} at byte {}", what, i)); }
     void ws() { while (i < s.size() && (s[i] == ' ' || s[i] == '\n' || s[i] == '\t' || s[i] == '\r')) ++i; }
     bool eat(std::string_view t) { if (!s.substr(i).starts_with(t)) return false; i += t.size(); return true; }

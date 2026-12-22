@@ -8,11 +8,6 @@ project('enableaton', 'cpp',
 cpp = meson.get_compiler('cpp')
 fs = import('fs')
 
-# Project (de)serialisation is generated with C++26 static reflection (P2996).
-if not cpp.has_multi_arguments('-std=c++26', '-freflection')
-  error('enableaton needs a compiler with C++26 reflection (GCC >= 16)')
-endif
-
 add_project_arguments('-Wno-missing-field-initializers', language: 'cpp')
 
 sdl = dependency('sdl3', version: '>=3.2')
